@@ -6,10 +6,10 @@ You can run the suite against one or more Emby Server instances (4.8, 4.9, and 4
 
 ## Test Coverage
 
-The suite runs 18 test cases on each target server:
+The suite runs 19 test cases on each target server:
 
 1. Check plugin load state and embedded JS/HTML configuration resources.
-2. Check the `explain_rules` API endpoint.
+2. Check the `explain_rules` API endpoint and all 4 Emby 4.8/4.9/4.10 stream/codec `Getter` methods.
 3. Check `CollectionMode=Series` roll-up, direct member count in the info API, and repeat-run idempotency.
 4. Check `CollectionMode=Season` roll-up and child item type.
 5. Check `CollectionMode=Item` episode selection and repeat-run idempotency.
@@ -24,14 +24,15 @@ The suite runs 18 test cases on each target server:
 14. Check the scheduled `Sort all Smart Playlists` task (`SortJob`).
 15. Check chained execution (`SourceType=Smart Playlist (Execute)`).
 16. Check user-state filtering (`Favorite` toggle on and off).
-17. Check `Live` incremental sync survival for collections and playlists, and automatic addition of a newly favorited movie.
-18. Check teardown to confirm that zero temporary `__e2e_sp_` collections or playlists remain.
+17. Check `Date Added` calendar-date range and `is in the last` period rules (`16b`).
+18. Check `Live` incremental sync survival for collections and playlists, and automatic addition of a newly favorited movie.
+19. Check teardown to confirm that zero temporary `__e2e_sp_` collections or playlists remain and all user states are restored.
 
 ## How to Run
 
 ### Fast Run (Skip Live Queue Wait)
 
-Use `--skip-live` to skip test 17 (which waits about 2 minutes for the live queue):
+Use `--skip-live` to skip test 18 (which waits about 2 minutes for the live queue):
 
 ```bash
 EMBY_API_KEY="<your-api-key>" python3 tests/e2e/test_smartplaylist_e2e.py \
@@ -41,7 +42,7 @@ EMBY_API_KEY="<your-api-key>" python3 tests/e2e/test_smartplaylist_e2e.py \
 
 ### Full Multi-Version Run (Include Live Sync)
 
-Run all 18 tests across Emby 4.8, 4.9, and 4.10 in parallel:
+Run all 19 tests across Emby 4.8, 4.9, and 4.10 in parallel:
 
 ```bash
 python3 tests/e2e/test_smartplaylist_e2e.py \
@@ -60,6 +61,6 @@ python3 tests/e2e/test_smartplaylist_e2e.py \
 - `--user-token`: Optional Emby user session token. When set, the script uses the plugin `DELETE` API to remove temporary rule files without SSH.
 - `--user-id`: Optional Emby user ID. Defaults to the first administrator account.
 - `--ssh-host`: Optional SSH host used to remove temporary `.json`, `.log`, and `.failed` files during headless API-key runs.
-- `--skip-live`: Skip test 17 (`Live` incremental sync).
+- `--skip-live`: Skip test 18 (`Live` incremental sync).
 - `--verify-existing-boxset`: Name of an existing collection that must keep its item count after `Live` sync. Repeat as needed.
 - `--json-out`: Optional file path to save the full JSON test report.

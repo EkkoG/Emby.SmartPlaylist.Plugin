@@ -62,6 +62,16 @@ def val_list_map(value: str, mapped: str | None = None) -> dict[str, Any]:
     return {"Map": mapped if mapped is not None else value, "Value": value, "Kind": "listMapValue"}
 
 
+def val_date_range(from_iso: str, to_iso: str) -> dict[str, Any]:
+    # DateRangeValueParser expects {kind:dateRange,from:(.*),to:(.*)}
+    return {"Kind": "dateRange", "From": from_iso, "To": to_iso}
+
+
+def val_last_period(value: int, period_type: str) -> dict[str, Any]:
+    # LastPeriodValueParser expects {kind:lastPeriod,value:(.*),periodType:(.*)}
+    return {"Kind": "lastPeriod", "Value": value, "PeriodType": period_type}
+
+
 def val_list(value: str) -> dict[str, Any]:
     # ListValueParser expects {kind:listValue,value:(.*)}
     return {"Kind": "listValue", "Value": value}
@@ -603,16 +613,25 @@ class SmartPlaylistE2ERunner:
                 except Exception:
                     pass
 
-        for iid in sorted(self.created_emby_item_ids):
+        if self.created_emby_item_ids:
+            sorted_ids = sorted(self.created_emby_item_ids)
+            batch_failed = False
             try:
-                # DELETE /emby/Items?Ids={iid} works across Emby 4.8, 4.9, and 4.10
-                # (Emby 4.8 returns 400 on DELETE /emby/Items/{iid}).
-                self.client.request(f"/emby/Items?Ids={iid}", method="DELETE")
-            except urllib.error.HTTPError as exc:
-                if exc.code != 404:
-                    self.cleanup_warnings.append(f"delete item {iid}: {exc}")
-            except Exception as exc:
-                self.cleanup_warnings.append(f"delete item {iid}: {exc}")
+                # Batch DELETE avoids per-BoxSet cache rebuild latency on Emby 4.9/4.10.
+                self.client.request(f"/emby/Items?Ids={','.join(sorted_ids)}", method="DELETE", timeout=120)
+            except Exception:
+                batch_failed = True
+
+            if batch_failed:
+                # Fallback to single-item deletes so one missing ID or batch error does not skip the rest.
+                for iid in sorted_ids:
+                    try:
+                        self.client.request(f"/emby/Items?Ids={iid}", method="DELETE", timeout=60)
+                    except urllib.error.HTTPError as inner_exc:
+                        if inner_exc.code != 404:
+                            self.cleanup_warnings.append(f"delete item {iid}: {inner_exc}")
+                    except Exception as inner_exc:
+                        self.cleanup_warnings.append(f"delete item {iid}: {inner_exc}")
 
         # 5. Remove disk files for headless API-key runs when smartplaylists_dir is given.
         if self.fx and self.spec.smartplaylists_dir and self.created_sp_dtos:
@@ -1354,6 +1373,70 @@ class SmartPlaylistE2ERunner:
                 return f"Favorite toggle 1 -> 0 verified on '{fx.movie1['Name']}'"
 
             self.run_case("16_user_data_favorite_filter", t16)
+
+            # Test 16b: Date Added range and Last Period (Bazzu85 p.25 regression)
+            def t16b():
+                _, m1_full = self.client.request(f"/emby/Users/{fx.user_id_nodash}/Items/{fx.movie1['Id']}")
+                dc = str(m1_full.get("DateCreated") or "")
+                assert len(dc) >= 10, f"Movie1 missing DateCreated: {dc}"
+                day_str = dc[:10]
+                sp_dr = str(uuid.uuid4())
+                self.save_sp(
+                    build_smartplaylist_dto(
+                        sp_id=sp_dr,
+                        name=f"{PREFIX}date_rng_{self.spec.label}",
+                        user_id_nodash=fx.user_id_nodash,
+                        rules_tree=compile_rules_tree(
+                            make_group(
+                                "All",
+                                [
+                                    make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                    make_rule("Movie Name", "is", "string", val_string(fx.movie1["Name"])),
+                                    make_rule(
+                                        "Date Added",
+                                        "is in the range",
+                                        "dateRange",
+                                        val_date_range(f"{day_str}T23:55:00Z", f"{day_str}T00:05:00Z"),
+                                    ),
+                                ],
+                            )
+                        ),
+                        update_type="Manual",
+                    )
+                )
+                r_dr = self.execute_and_wait(sp_dr)
+                ch_dr = self.get_children(r_dr["InternalId"])
+                assert len(ch_dr) == 1 and str(ch_dr[0]["Id"]) == str(fx.movie1["Id"]), (
+                    f"Date Added same-day range failed for {day_str}: got {len(ch_dr)}"
+                )
+
+                sp_lp = str(uuid.uuid4())
+                self.save_sp(
+                    build_smartplaylist_dto(
+                        sp_id=sp_lp,
+                        name=f"{PREFIX}last_period_{self.spec.label}",
+                        user_id_nodash=fx.user_id_nodash,
+                        rules_tree=compile_rules_tree(
+                            make_group(
+                                "All",
+                                [
+                                    make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                    make_rule("Movie Name", "is", "string", val_string(fx.movie1["Name"])),
+                                    make_rule("Date Added", "is in the last", "lastPeriod", val_last_period(240, "months")),
+                                ],
+                            )
+                        ),
+                        update_type="Manual",
+                    )
+                )
+                r_lp = self.execute_and_wait(sp_lp)
+                ch_lp = self.get_children(r_lp["InternalId"])
+                assert len(ch_lp) == 1 and str(ch_lp[0]["Id"]) == str(fx.movie1["Id"]), (
+                    f"Date Added is in the last 240 months missed Movie1"
+                )
+                return f"Date Added range ({day_str}) and lastPeriod (240 months) matched Movie1"
+
+            self.run_case("16b_date_added_range_and_last_period", t16b)
 
             # Test 17: Live incremental sync (survival of all 4 + dynamic addition of newly favorited movie)
             if not self.skip_live:

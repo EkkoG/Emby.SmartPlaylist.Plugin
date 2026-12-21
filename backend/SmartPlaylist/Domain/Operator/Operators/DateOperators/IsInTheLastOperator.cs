@@ -15,7 +15,12 @@ namespace SmartPlaylist.Domain.Operator.Operators.DateOperators
 
         public override bool Compare(DateValue itemValue, LastPeriodValue value)
         {
-            return itemValue.IsBetween(value.ToDateRange(DateTimeOffset.Now));
+            if (itemValue == null || value == null)
+            {
+                return false;
+            }
+
+            return itemValue.IsBetween(value.ToDateRange(DateTimeOffset.Now.ToOffset(itemValue.Value.Offset)));
         }
 
         public override bool Compare(ArrayValue<DateValue> itemValues, LastPeriodValue value)

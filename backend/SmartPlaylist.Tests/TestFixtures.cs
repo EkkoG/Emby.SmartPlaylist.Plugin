@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
@@ -32,7 +33,10 @@ namespace SmartPlaylist.Tests
         private readonly ILibraryManager _previousLibraryManager;
         private readonly IUserManager _previousUserManager;
         private readonly IItemRepository _previousItemRepository;
+        private readonly IUserDataManager _previousUserDataManager;
         private readonly Dictionary<long, BaseItem> _itemsById = new Dictionary<long, BaseItem>();
+        private readonly Dictionary<(Guid UserId, long ItemId), UserItemData> _userData =
+            new Dictionary<(Guid UserId, long ItemId), UserItemData>();
         private readonly Dictionary<long, List<(ItemLinkType Type, string Name, long Id)>> _itemLinks =
             new Dictionary<long, List<(ItemLinkType Type, string Name, long Id)>>();
         public Mock<ILibraryManager> LibraryManagerMock { get; }
@@ -42,7 +46,18 @@ namespace SmartPlaylist.Tests
             _previousLibraryManager = BaseItem.LibraryManager;
             _previousUserManager = User.UserManager;
             _previousItemRepository = BaseItem.ItemRepository;
+            _previousUserDataManager = BaseItem.UserDataManager;
             LibraryManagerMock = new Mock<ILibraryManager>();
+
+            var userDataManagerMock = new Mock<IUserDataManager>();
+            userDataManagerMock
+                .Setup(m => m.GetUserData(It.IsAny<User>(), It.IsAny<BaseItem>()))
+                .Returns((User u, BaseItem item) =>
+                {
+                    if (u == null || item == null) return new UserItemData();
+                    return _userData.TryGetValue((u.Id, item.InternalId), out var ud) ? ud : new UserItemData();
+                });
+            BaseItem.UserDataManager = userDataManagerMock.Object;
 
             var userManagerMock = new Mock<IUserManager>();
             userManagerMock
@@ -247,11 +262,50 @@ namespace SmartPlaylist.Tests
             return Register(movie);
         }
 
+        public void SetUserData(User user, BaseItem item, bool played = false, int playCount = 0, bool isFavorite = false, DateTimeOffset? lastPlayedDate = null)
+        {
+            _userData[(user.Id, item.InternalId)] = new UserItemData
+            {
+                Played = played,
+                PlayCount = playCount,
+                IsFavorite = isFavorite,
+                LastPlayedDate = lastPlayedDate
+            };
+        }
+
+        public Audio CreateAudio(
+            long id,
+            string name,
+            string album = null,
+            string[] artists = null,
+            string[] albumArtists = null,
+            int? trackNumber = null,
+            int? diskNumber = null,
+            long parentId = 0)
+        {
+            var audio = new Audio
+            {
+                InternalId = id,
+                Id = Guid.NewGuid(),
+                Name = name,
+                Album = album,
+                Artists = artists ?? Array.Empty<string>(),
+                AlbumArtists = albumArtists ?? Array.Empty<string>(),
+                IndexNumber = trackNumber,
+                ParentIndexNumber = diskNumber,
+                ParentId = parentId,
+                Path = $"/media/music/{name}.flac"
+            };
+            SetItemLinks(audio);
+            return Register(audio);
+        }
+
         public void Dispose()
         {
             BaseItem.LibraryManager = _previousLibraryManager;
             User.UserManager = _previousUserManager;
             BaseItem.ItemRepository = _previousItemRepository;
+            BaseItem.UserDataManager = _previousUserDataManager;
         }
     }
 
