@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-version=2.5.1.4860
+version=2.6.0.0
 rm -f backend/SmartPlaylist/Configuration/smartplaylist.*.js backend/SmartPlaylist/Configuration/smartplaylist.*.css
 cd frontend
 yarn install
