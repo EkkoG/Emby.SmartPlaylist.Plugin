@@ -35,13 +35,13 @@ namespace SmartPlaylist.PerfLoggerDecorators.Services
             }
         }
 
-        public (long internalId, string message) UpdateAsync(UserFolder playlist, BaseItem[] newItems, EpimodeAttribute rollTo)
+        public (long internalId, string message) UpdateAsync(UserFolder playlist, BaseItem[] newItems)
         {
             using (PerfLogger.Create("UpdatePlaylistItems",
                 () => new { playlistName = playlist.SmartPlaylist.Name, newItemsCount = newItems.Length }))
 
             {
-                return _decorated.UpdateAsync(playlist, newItems, rollTo);
+                return _decorated.UpdateAsync(playlist, newItems);
             }
         }
     }

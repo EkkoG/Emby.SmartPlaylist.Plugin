@@ -11,7 +11,7 @@ using SmartPlaylist.Services.SmartPlaylist;
 using SmartPlaylist.Handlers.Commands;
 using System.Threading;
 using System.Collections.Generic;
-using SmartPlaylist.Extensions;
+using MediaBrowser.Controller.Playlists;
 
 namespace SmartPlaylist.Handlers.CommandHandlers
 {
@@ -82,15 +82,20 @@ namespace SmartPlaylist.Handlers.CommandHandlers
                 smartPlaylist.Log($"Dealing with {processItems.Length} media items from source.");
                 smartPlaylist.Log($"Query: {smartPlaylist.ExplainRules()}");
                 BaseItem[] newItems;
+                bool isFullLibraryScan = items == null
+                    && _userItemsProvider != null
+                    && smartPlaylist.SourceType.Equals("Media Items", StringComparison.OrdinalIgnoreCase)
+                    && !((smartPlaylist.UpdateType == UpdateType.Live || (smartPlaylist.IsShuffleUpdateType && smartPlaylist.MonitorMode))
+                        && smartPlaylist.InternalId > 0
+                        && folder.user is LibraryUserFolder<Playlist>);
                 using (PerfLogger.Create("FilterPlaylistItems",
                     () => new { playlistName = folder.user.SmartPlaylist.Name, itemsCount = processItems.Length }))
                 {
-                    newItems = smartPlaylist.FilterPlaylistItems(folder.user, processItems).ToArray();
+                    newItems = smartPlaylist.FilterPlaylistItems(folder.user, processItems, !isFullLibraryScan);
                 }
-                EpimodeAttribute rollTo = smartPlaylist.CollectionMode.GetAttributeOfType<EpimodeAttribute>();
 
                 var update = (smartPlaylist.SmartType == SmartPlaylist.Domain.SmartType.Collection ? _collectionItemsUpdater : _playlistItemsUpdater)
-                    .UpdateAsync(folder.user, newItems, rollTo);
+                    .UpdateAsync(folder.user, newItems);
 
                 smartPlaylist.Status = update.message;
 

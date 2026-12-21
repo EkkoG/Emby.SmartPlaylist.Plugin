@@ -52,8 +52,7 @@ public class SortAllSmartPlaylistsCommandHandler : IMessageHandlerAsync<SortAllS
 
                 var updater = (smartPlaylist.SmartType == SmartPlaylist.Domain.SmartType.Collection ? CollectionUpdater : PlaylistUpdater);
                 updater.ClearPlaylist(folder);
-                EpimodeAttribute rollTo = smartPlaylist.CollectionMode.GetAttributeOfType<EpimodeAttribute>();
-                updater.UpdateAsync(folder, sortedItems, rollTo);
+                updater.UpdateAsync(folder, sortedItems);
 
                 smartPlaylist.SortJob.Status = $"Sorted {sortedItems.Length} Items successfully";
                 smartPlaylist.SortJob.LastRan = DateTime.Now;

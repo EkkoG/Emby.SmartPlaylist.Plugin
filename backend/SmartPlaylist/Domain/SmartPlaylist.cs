@@ -119,15 +119,16 @@ namespace SmartPlaylist.Domain
         {
             if (SourceType.Equals("Media Items", StringComparison.OrdinalIgnoreCase))
             {
-                return userPlaylist.GetItems();
+                return userPlaylist.GetSourceItems();
             }
-            return new BaseItem[] { };
+            return Array.Empty<BaseItem>();
         }
 
-        public BaseItem[] FilterPlaylistItems(UserFolder userPlaylist, IEnumerable<BaseItem> items)
+        public BaseItem[] FilterPlaylistItems(UserFolder userPlaylist, IEnumerable<BaseItem> items, bool includeExistingItems = true)
         {
-            var playlistItems = this.GetSourceItems(userPlaylist);
-            var newItems = FilterItems(playlistItems, items, userPlaylist.User).ToArray();
+            var playlistItems = includeExistingItems ? this.GetSourceItems(userPlaylist) : Array.Empty<BaseItem>();
+            var candidateItems = UserFolder.ExpandFolders(items, userPlaylist.User);
+            var newItems = FilterItems(playlistItems, candidateItems, userPlaylist.User).ToArray();
             Log($"Dealing with {newItems.Length} after filter.");
             if (newItems.Length == 0)
                 return newItems;
@@ -139,7 +140,7 @@ namespace SmartPlaylist.Domain
             {
                 Log($"Rolling up collection to {CollectionMode}");
                 EpimodeAttribute rollTo = CollectionMode.GetAttributeOfType<EpimodeAttribute>();
-                newItems = RollUpTo(newItems, rollTo).ToArray();
+                newItems = RollUpTo(newItems, rollTo);
             }
 
             if (IsShuffleUpdateType && !NewItemOrder.HasSort && !Limit.HasLimit)
@@ -168,12 +169,28 @@ namespace SmartPlaylist.Domain
 
         public static BaseItem[] RollUpTo(BaseItem[] items, EpimodeAttribute rollTo)
         {
-            return items.Select(x => (x is Episode) ? RollUpToItemType(x, rollTo.MediaType) : x).Distinct().ToArray();
+            if (items == null)
+                return Array.Empty<BaseItem>();
+
+            if (rollTo?.MediaType == null)
+                return items
+                    .Where(x => x != null)
+                    .Distinct(new BaseItemEqualByInternalId())
+                    .ToArray();
+
+            return items
+                .Where(x => x != null)
+                .Select(x => (x is Episode) ? RollUpToItemType(x, rollTo.MediaType) : x)
+                .Where(x => x != null)
+                .Distinct(new BaseItemEqualByInternalId())
+                .ToArray();
         }
 
         private static BaseItem RollUpToItemType(BaseItem item, Type rollType)
         {
-            return item.GetType().IsAssignableFrom(rollType) ? item : RollUpToItemType(item.Parent, rollType);
+            if (item == null || rollType == null)
+                return null;
+            return rollType.IsAssignableFrom(item.GetType()) ? item : RollUpToItemType(item.Parent, rollType);
         }
 
         private BaseItem[] OrderLimitItems(BaseItem[] playlistItems)

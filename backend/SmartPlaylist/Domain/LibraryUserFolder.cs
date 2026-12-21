@@ -1,6 +1,6 @@
-﻿using System.Linq;
+﻿using System;
+using System.Linq;
 using MediaBrowser.Controller.Entities;
-using MediaBrowser.Controller.Playlists;
 
 namespace SmartPlaylist.Domain
 {
@@ -17,8 +17,7 @@ namespace SmartPlaylist.Domain
 
         public override BaseItem[] GetItems()
         {
-            // return _item.GetChildren(User).ToArray();
-            return _item.GetRecursiveChildren().ToArray();
+            return _item.GetChildren(User)?.ToArray() ?? Array.Empty<BaseItem>();
         }
 
         public void DynamicUpdate()

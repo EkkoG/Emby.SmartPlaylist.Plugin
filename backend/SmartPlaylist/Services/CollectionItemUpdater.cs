@@ -24,13 +24,12 @@ namespace SmartPlaylist.Services
             _collectionManager = collectionManager;
         }
 
-        public (long internalId, string message) UpdateAsync(UserFolder folder, BaseItem[] newItems, EpimodeAttribute rollTo)
+        public (long internalId, string message) UpdateAsync(UserFolder folder, BaseItem[] newItems)
         {
             (long internalId, string message) ret = (0, string.Empty);
             if (folder is LibraryUserFolder<Folder> libraryUserCollection)
             {
                 var currentItems = libraryUserCollection.GetItems();
-                currentItems = Domain.SmartPlaylist.RollUpTo(currentItems, rollTo);
                 int removed = RemoveItems(libraryUserCollection, currentItems,
                     (folder.SmartPlaylist.IsShuffleUpdateType && folder.SmartPlaylist.IsShuffleDue()) || folder.SmartPlaylist.Limit.HasLimit ? new BaseItem[] { } : newItems);
                 int added = AddItemsToCollection(libraryUserCollection,
@@ -140,7 +139,10 @@ namespace SmartPlaylist.Services
             if (folder is LibraryUserFolder<Folder> collectionFolder)
             {
                 BaseItem[] items = collectionFolder.GetItems();
-                _collectionManager.RemoveFromCollection((BoxSet)collectionFolder.Item, items.Select(i => i.InternalId).ToArray());
+                if (items.Length > 0)
+                {
+                    _collectionManager.RemoveFromCollection((BoxSet)collectionFolder.Item, items.Select(i => i.InternalId).ToArray());
+                }
 
                 return items.Length;
             }
