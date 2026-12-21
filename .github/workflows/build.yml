@@ -25,7 +25,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Read and validate plugin version
         id: version
@@ -63,7 +63,7 @@ jobs:
           echo "Plugin version verified: ${VERSION}"
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: 'yarn'
@@ -87,9 +87,12 @@ jobs:
           ls -lh "$JS_FILE"
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '8.0.x'
+
+      - name: Run C# unit tests
+        run: dotnet test backend/SmartPlaylist.Tests/SmartPlaylist.Tests.csproj --configuration Release --verbosity normal
 
       - name: Build and publish SmartPlaylist.dll
         env:
@@ -118,7 +121,7 @@ jobs:
           '
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: SmartPlaylist-${{ steps.version.outputs.value }}
           path: |
@@ -136,7 +139,7 @@ jobs:
 
     steps:
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: SmartPlaylist-${{ needs.build.outputs.version }}
           path: dist/out
