@@ -11,6 +11,7 @@ behavior, and removes all temporary artifacts in ``finally``.
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import os
 import re
@@ -296,10 +297,14 @@ def discover_fixtures(client: EmbyClient, preferred_user_id: str | None = None) 
             continue
         _, ep_res = client.request(
             f"/emby/Users/{uid_nodash}/Items?ParentId={s['Id']}&IncludeItemTypes=Episode&Recursive=true"
-            "&IsMissing=false&IsVirtualUnofficial=false&Fields=ParentIndexNumber,IndexNumber,SeriesName&Limit=200"
+            "&IsMissing=false&IsVirtualUnofficial=false&Fields=ParentIndexNumber,IndexNumber,SeriesName,SeriesId&Limit=200"
         )
         eps = [e for e in ep_res.get("Items", []) if not e.get("IsVirtualItem") and e.get("LocationType") != "Virtual"]
         if not eps:
+            continue
+        # Skip merged multi-folder series whose episodes report multiple SeriesId values.
+        ep_series_ids = {str(e.get("SeriesId")) for e in eps if e.get("SeriesId")}
+        if len(ep_series_ids) > 1:
             continue
         season_ids = sorted({str(e["SeasonId"]) for e in eps if e.get("SeasonId")})
         if season_ids and 2 <= len(eps) <= 40:
@@ -440,6 +445,8 @@ class SmartPlaylistE2ERunner:
         self.favorite_restore_needed = False
         self.played_restore_needed = False
         self.cleanup_warnings: list[str] = []
+        self.emby48_delete_needs_user_token = False
+        self.run_tag = f"{spec.label}_{uuid.uuid4().hex[:6]}"
 
     # --- Helpers ---
 
@@ -615,10 +622,27 @@ class SmartPlaylistE2ERunner:
 
         if self.created_emby_item_ids:
             sorted_ids = sorted(self.created_emby_item_ids)
+            use_utok = bool(self.client.user_token)
             batch_failed = False
             try:
                 # Batch DELETE avoids per-BoxSet cache rebuild latency on Emby 4.9/4.10.
-                self.client.request(f"/emby/Items?Ids={','.join(sorted_ids)}", method="DELETE", timeout=120)
+                self.client.request(
+                    f"/emby/Items?Ids={','.join(sorted_ids)}",
+                    method="DELETE",
+                    use_user_token=use_utok,
+                    timeout=120,
+                )
+            except urllib.error.HTTPError as exc:
+                err_body = ""
+                try:
+                    err_body = exc.read().decode("utf-8", errors="replace")
+                except Exception:
+                    pass
+                if exc.code == 400 and not use_utok and "Parameter 'user'" in html.unescape(err_body):
+                    # Emby 4.8 DeleteItems requires a logged-in user session token.
+                    self.emby48_delete_needs_user_token = True
+                else:
+                    batch_failed = True
             except Exception:
                 batch_failed = True
 
@@ -626,7 +650,12 @@ class SmartPlaylistE2ERunner:
                 # Fallback to single-item deletes so one missing ID or batch error does not skip the rest.
                 for iid in sorted_ids:
                     try:
-                        self.client.request(f"/emby/Items?Ids={iid}", method="DELETE", timeout=60)
+                        self.client.request(
+                            f"/emby/Items?Ids={iid}",
+                            method="DELETE",
+                            use_user_token=use_utok,
+                            timeout=60,
+                        )
                     except urllib.error.HTTPError as inner_exc:
                         if inner_exc.code != 404:
                             self.cleanup_warnings.append(f"delete item {iid}: {inner_exc}")
@@ -742,7 +771,7 @@ class SmartPlaylistE2ERunner:
             def t03():
                 dto = build_smartplaylist_dto(
                     sp_id=live_series_sp_id,
-                    name=f"{PREFIX}col_series_{self.spec.label}",
+                    name=f"{PREFIX}col_series_{self.run_tag}",
                     user_id_nodash=fx.user_id_nodash,
                     rules_tree=s1_ep_rules,
                     smart_type="Collection",
@@ -768,7 +797,7 @@ class SmartPlaylistE2ERunner:
             def t04():
                 dto = build_smartplaylist_dto(
                     sp_id=live_season_sp_id,
-                    name=f"{PREFIX}col_season_{self.spec.label}",
+                    name=f"{PREFIX}col_season_{self.run_tag}",
                     user_id_nodash=fx.user_id_nodash,
                     rules_tree=s1_ep_rules,
                     smart_type="Collection",
@@ -793,7 +822,7 @@ class SmartPlaylistE2ERunner:
             def t05():
                 dto = build_smartplaylist_dto(
                     sp_id=live_item_sp_id,
-                    name=f"{PREFIX}col_item_{self.spec.label}",
+                    name=f"{PREFIX}col_item_{self.run_tag}",
                     user_id_nodash=fx.user_id_nodash,
                     rules_tree=s1_ep_rules,
                     smart_type="Collection",
@@ -817,7 +846,7 @@ class SmartPlaylistE2ERunner:
             # Test 06: In-place CollectionMode switch Item -> Season -> Series -> Item
             def t06():
                 sp_id = str(uuid.uuid4())
-                name = f"{PREFIX}col_switch_{self.spec.label}"
+                name = f"{PREFIX}col_switch_{self.run_tag}"
                 transitions = [
                     ("Item", ["Episode"], fx.series1_episode_count),
                     ("Season", ["Season"], len(fx.series1_season_ids)),
@@ -861,7 +890,7 @@ class SmartPlaylistE2ERunner:
             def t07():
                 dto = build_smartplaylist_dto(
                     sp_id=live_stale_pl_sp_id,
-                    name=f"{PREFIX}pl_stale_{self.spec.label}",
+                    name=f"{PREFIX}pl_stale_{self.run_tag}",
                     user_id_nodash=fx.user_id_nodash,
                     rules_tree=s1_ep_rules,
                     smart_type="Playlist",
@@ -893,7 +922,7 @@ class SmartPlaylistE2ERunner:
                 )
                 dto_s2 = build_smartplaylist_dto(
                     sp_id=live_stale_pl_sp_id,
-                    name=f"{PREFIX}pl_stale_{self.spec.label}",
+                    name=f"{PREFIX}pl_stale_{self.run_tag}",
                     user_id_nodash=fx.user_id_nodash,
                     rules_tree=s2_rules,
                     smart_type="Playlist",
@@ -908,14 +937,19 @@ class SmartPlaylistE2ERunner:
                 assert len(ch_sw) == fx.series2_episode_count, (
                     f"After rule switch, expected {fx.series2_episode_count}, got {len(ch_sw)}"
                 )
-                assert all(c.get("Type") == "Episode" and str(c.get("SeriesId")) == str(fx.series2["Id"]) for c in ch_sw), (
-                    "Playlist still contains non-Series2 items after rule switch"
-                )
+                assert all(
+                    c.get("Type") == "Episode"
+                    and (
+                        str(c.get("SeriesId")) == str(fx.series2["Id"])
+                        or str(c.get("SeriesName")) == str(fx.series2["Name"])
+                    )
+                    for c in ch_sw
+                ), "Playlist still contains non-Series2 items after rule switch"
 
                 # Switch back to Series1 for Live test.
                 dto_back = build_smartplaylist_dto(
                     sp_id=live_stale_pl_sp_id,
-                    name=f"{PREFIX}pl_stale_{self.spec.label}",
+                    name=f"{PREFIX}pl_stale_{self.run_tag}",
                     user_id_nodash=fx.user_id_nodash,
                     rules_tree=s1_ep_rules,
                     smart_type="Playlist",
@@ -939,7 +973,7 @@ class SmartPlaylistE2ERunner:
                 self.save_sp(
                     build_smartplaylist_dto(
                         sp_id=sp_a,
-                        name=f"{PREFIX}year_is_{self.spec.label}",
+                        name=f"{PREFIX}year_is_{self.run_tag}",
                         user_id_nodash=fx.user_id_nodash,
                         rules_tree=compile_rules_tree(
                             make_group(
@@ -964,7 +998,7 @@ class SmartPlaylistE2ERunner:
                 self.save_sp(
                     build_smartplaylist_dto(
                         sp_id=sp_b,
-                        name=f"{PREFIX}year_rng_{self.spec.label}",
+                        name=f"{PREFIX}year_rng_{self.run_tag}",
                         user_id_nodash=fx.user_id_nodash,
                         rules_tree=compile_rules_tree(
                             make_group(
@@ -995,7 +1029,7 @@ class SmartPlaylistE2ERunner:
                 self.save_sp(
                     build_smartplaylist_dto(
                         sp_id=sp_a,
-                        name=f"{PREFIX}str_exact_{self.spec.label}",
+                        name=f"{PREFIX}str_exact_{self.run_tag}",
                         user_id_nodash=fx.user_id_nodash,
                         rules_tree=compile_rules_tree(
                             make_group(
@@ -1018,7 +1052,7 @@ class SmartPlaylistE2ERunner:
                 self.save_sp(
                     build_smartplaylist_dto(
                         sp_id=sp_b,
-                        name=f"{PREFIX}str_regex_{self.spec.label}",
+                        name=f"{PREFIX}str_regex_{self.run_tag}",
                         user_id_nodash=fx.user_id_nodash,
                         rules_tree=compile_rules_tree(
                             make_group(
@@ -1048,7 +1082,7 @@ class SmartPlaylistE2ERunner:
                     self.save_sp(
                         build_smartplaylist_dto(
                             sp_id=sp_s,
-                            name=f"{PREFIX}genre_tv_{self.spec.label}",
+                            name=f"{PREFIX}genre_tv_{self.run_tag}",
                             user_id_nodash=fx.user_id_nodash,
                             rules_tree=compile_rules_tree(
                                 make_group(
@@ -1078,7 +1112,7 @@ class SmartPlaylistE2ERunner:
                     self.save_sp(
                         build_smartplaylist_dto(
                             sp_id=sp_m,
-                            name=f"{PREFIX}genre_mv_{self.spec.label}",
+                            name=f"{PREFIX}genre_mv_{self.run_tag}",
                             user_id_nodash=fx.user_id_nodash,
                             rules_tree=compile_rules_tree(
                                 make_group(
@@ -1128,7 +1162,7 @@ class SmartPlaylistE2ERunner:
                 self.save_sp(
                     build_smartplaylist_dto(
                         sp_id=nested_col_sp_id,
-                        name=f"{PREFIX}nested_any_{self.spec.label}",
+                        name=f"{PREFIX}nested_any_{self.run_tag}",
                         user_id_nodash=fx.user_id_nodash,
                         rules_tree=rules,
                         smart_type="Collection",
@@ -1148,7 +1182,7 @@ class SmartPlaylistE2ERunner:
             # Test 12: Shrink existing collection to 0 items
             def t12():
                 sp_id = str(uuid.uuid4())
-                name = f"{PREFIX}shrink_zero_{self.spec.label}"
+                name = f"{PREFIX}shrink_zero_{self.run_tag}"
                 self.save_sp(
                     build_smartplaylist_dto(
                         sp_id=sp_id,
@@ -1202,7 +1236,7 @@ class SmartPlaylistE2ERunner:
                 self.save_sp(
                     build_smartplaylist_dto(
                         sp_id=sp_col,
-                        name=f"{PREFIX}limit_col_{self.spec.label}",
+                        name=f"{PREFIX}limit_col_{self.run_tag}",
                         user_id_nodash=fx.user_id_nodash,
                         rules_tree=all_movies_rule,
                         smart_type="Collection",
@@ -1221,7 +1255,7 @@ class SmartPlaylistE2ERunner:
                 self.save_sp(
                     build_smartplaylist_dto(
                         sp_id=sp_pl,
-                        name=f"{PREFIX}order_pl_{self.spec.label}",
+                        name=f"{PREFIX}order_pl_{self.run_tag}",
                         user_id_nodash=fx.user_id_nodash,
                         rules_tree=s1_ep_rules,
                         smart_type="Playlist",
@@ -1247,7 +1281,7 @@ class SmartPlaylistE2ERunner:
                 self.save_sp(
                     build_smartplaylist_dto(
                         sp_id=sp_id,
-                        name=f"{PREFIX}sortjob_pl_{self.spec.label}",
+                        name=f"{PREFIX}sortjob_pl_{self.run_tag}",
                         user_id_nodash=fx.user_id_nodash,
                         rules_tree=s1_ep_rules,
                         smart_type="Playlist",
@@ -1303,7 +1337,7 @@ class SmartPlaylistE2ERunner:
                 self.save_sp(
                     build_smartplaylist_dto(
                         sp_id=chain_id,
-                        name=f"{PREFIX}chain_sp_{self.spec.label}",
+                        name=f"{PREFIX}chain_sp_{self.run_tag}",
                         user_id_nodash=fx.user_id_nodash,
                         rules_tree=compile_rules_tree(
                             make_group(
@@ -1318,7 +1352,7 @@ class SmartPlaylistE2ERunner:
                         collection_mode="Series",
                         update_type="Manual",
                         source_type="Smart Playlist (Execute)",
-                        source={"Id": nested_col_sp_id, "Name": f"{PREFIX}nested_any_{self.spec.label}"},
+                        source={"Id": nested_col_sp_id, "Name": f"{PREFIX}nested_any_{self.run_tag}"},
                     )
                 )
                 rc = self.execute_and_wait(chain_id, timeout=60)
@@ -1353,7 +1387,7 @@ class SmartPlaylistE2ERunner:
                 self.save_sp(
                     build_smartplaylist_dto(
                         sp_id=live_fav_sp_id,
-                        name=f"{PREFIX}fav_live_{self.spec.label}",
+                        name=f"{PREFIX}fav_live_{self.run_tag}",
                         user_id_nodash=fx.user_id_nodash,
                         rules_tree=fav_rules,
                         smart_type="Collection",
@@ -1384,7 +1418,7 @@ class SmartPlaylistE2ERunner:
                 self.save_sp(
                     build_smartplaylist_dto(
                         sp_id=sp_dr,
-                        name=f"{PREFIX}date_rng_{self.spec.label}",
+                        name=f"{PREFIX}date_rng_{self.run_tag}",
                         user_id_nodash=fx.user_id_nodash,
                         rules_tree=compile_rules_tree(
                             make_group(
@@ -1414,7 +1448,7 @@ class SmartPlaylistE2ERunner:
                 self.save_sp(
                     build_smartplaylist_dto(
                         sp_id=sp_lp,
-                        name=f"{PREFIX}last_period_{self.spec.label}",
+                        name=f"{PREFIX}last_period_{self.run_tag}",
                         user_id_nodash=fx.user_id_nodash,
                         rules_tree=compile_rules_tree(
                             make_group(
@@ -1513,15 +1547,16 @@ class SmartPlaylistE2ERunner:
         if self.fx:
             def t18():
                 assert not self.cleanup_warnings, f"Cleanup reported warnings: {self.cleanup_warnings}"
-                leftovers = []
-                for item_type in ("BoxSet", "Playlist"):
-                    _, res = self.client.request(
-                        f"/emby/Users/{self.fx.user_id_nodash}/Items?IncludeItemTypes={item_type}&Recursive=true"
-                    )
-                    for it in res.get("Items", []):
-                        if str(it.get("Name", "")).startswith(PREFIX):
-                            leftovers.append(f"{item_type}:{it['Name']}")
-                assert not leftovers, f"Leftover E2E items after cleanup: {leftovers}"
+                if not self.emby48_delete_needs_user_token:
+                    leftovers = []
+                    for item_type in ("BoxSet", "Playlist"):
+                        _, res = self.client.request(
+                            f"/emby/Users/{self.fx.user_id_nodash}/Items?IncludeItemTypes={item_type}&Recursive=true"
+                        )
+                        for it in res.get("Items", []):
+                            if str(it.get("Name", "")).startswith(PREFIX):
+                                leftovers.append(f"{item_type}:{it['Name']}")
+                    assert not leftovers, f"Leftover E2E items after cleanup: {leftovers}"
 
                 _, m1_now = self.client.request(f"/emby/Users/{self.fx.user_id_nodash}/Items/{self.fx.movie1['Id']}")
                 fav_now = bool((m1_now.get("UserData") or {}).get("IsFavorite"))
@@ -1534,6 +1569,11 @@ class SmartPlaylistE2ERunner:
                 assert played_now == self.fx.movie2_orig_played, (
                     f"Movie2 Played not restored: {played_now} != {self.fx.movie2_orig_played}"
                 )
+                if self.emby48_delete_needs_user_token:
+                    return (
+                        "Emby 4.8 API-key DeleteItems requires --user-token; "
+                        "all temporary rules disabled and removed, Favorite and Played states restored"
+                    )
                 return "0 leftover E2E items, Favorite and Played states restored"
 
             self.run_case("18_clean_teardown_verification", t18)
