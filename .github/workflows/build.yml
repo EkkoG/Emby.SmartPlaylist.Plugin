@@ -1,0 +1,154 @@
+name: Build SmartPlaylist Plugin
+
+on:
+  push:
+    branches:
+      - master
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read and validate plugin version
+        id: version
+        run: |
+          VERSION=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' backend/SmartPlaylist/SmartPlaylist.csproj | head -n 1 | tr -d '[:space:]')
+          if ! [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]]; then
+            echo "Invalid or missing <Version> in SmartPlaylist.csproj: '${VERSION}'" >&2
+            exit 1
+          fi
+          grep -Fq "smartplaylist.${VERSION}.html" backend/SmartPlaylist/Plugin.cs || {
+            echo "Plugin.cs does not reference smartplaylist.${VERSION}.html" >&2
+            exit 1
+          }
+          grep -Fq "smartplaylist.${VERSION}.js" backend/SmartPlaylist/Plugin.cs || {
+            echo "Plugin.cs does not reference smartplaylist.${VERSION}.js" >&2
+            exit 1
+          }
+          HTML_FILE="backend/SmartPlaylist/Configuration/smartplaylist.${VERSION}.html"
+          if [ ! -s "$HTML_FILE" ]; then
+            echo "Missing HTML config page: $HTML_FILE" >&2
+            exit 1
+          fi
+          grep -Fq "data-controller=\"__plugin/smartplaylist.${VERSION}.js\"" "$HTML_FILE" || {
+            echo "$HTML_FILE does not reference data-controller=\"__plugin/smartplaylist.${VERSION}.js\"" >&2
+            exit 1
+          }
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            if [[ "$TAG" != "v${VERSION}" && "$TAG" != "v${VERSION}-"* ]]; then
+              echo "Tag '${TAG}' does not match plugin version 'v${VERSION}' (or 'v${VERSION}-*')" >&2
+              exit 1
+            fi
+          fi
+          echo "value=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Plugin version verified: ${VERSION}"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'yarn'
+          cache-dependency-path: frontend/package.json
+
+      - name: Build frontend bundle
+        env:
+          NODE_OPTIONS: --openssl-legacy-provider
+          PLUGIN_VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          rm -f backend/SmartPlaylist/Configuration/smartplaylist.*.js backend/SmartPlaylist/Configuration/smartplaylist.*.css
+          cd frontend
+          yarn install --ignore-engines
+          yarn build
+          cd ..
+          JS_FILE="backend/SmartPlaylist/Configuration/smartplaylist.${PLUGIN_VERSION}.js"
+          if [ ! -s "$JS_FILE" ]; then
+            echo "Expected frontend bundle not found or empty: $JS_FILE" >&2
+            exit 1
+          fi
+          ls -lh "$JS_FILE"
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build and publish SmartPlaylist.dll
+        env:
+          PLUGIN_VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          dotnet publish backend/SmartPlaylist/SmartPlaylist.csproj --configuration Release --output dist/publish
+          mkdir -p dist/out
+          cp dist/publish/SmartPlaylist.dll dist/out/SmartPlaylist.dll
+          (cd dist/publish && zip -9 "../out/SmartPlaylist-${PLUGIN_VERSION}.zip" SmartPlaylist.dll)
+          (cd dist/out && sha256sum SmartPlaylist.dll "SmartPlaylist-${PLUGIN_VERSION}.zip" > SHA256SUMS.txt)
+          ls -lh dist/out
+          cat dist/out/SHA256SUMS.txt
+
+      - name: Verify embedded JS resource in SmartPlaylist.dll
+        env:
+          PLUGIN_VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          python3 -c '
+          import os, pathlib, sys
+          ver = os.environ["PLUGIN_VERSION"]
+          data = pathlib.Path("dist/out/SmartPlaylist.dll").read_bytes()
+          for name in (f"SmartPlaylist.Configuration.smartplaylist.{ver}.js", f"SmartPlaylist.Configuration.smartplaylist.{ver}.html"):
+              if name.encode("utf-8") not in data:
+                  sys.exit(f"Missing embedded resource: {name}")
+          print(f"Verified embedded resources in SmartPlaylist.dll ({len(data)} bytes)")
+          '
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartPlaylist-${{ steps.version.outputs.value }}
+          path: |
+            dist/out/SmartPlaylist.dll
+            dist/out/SmartPlaylist-${{ steps.version.outputs.value }}.zip
+            dist/out/SHA256SUMS.txt
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: SmartPlaylist-${{ needs.build.outputs.version }}
+          path: dist/out
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/out/* --clobber
+          else
+            gh release create "$TAG" dist/out/* --verify-tag --title "SmartPlaylist ${TAG}" --generate-notes
+          fi
