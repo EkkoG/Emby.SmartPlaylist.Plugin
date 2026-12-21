@@ -257,7 +257,12 @@ namespace SmartPlaylist.Services
             }
             else
             {
-                if ((smartPlaylist.UpdateType == UpdateType.Live || (smartPlaylist.IsShuffleUpdateType && smartPlaylist.MonitorMode)) && smartPlaylist.InternalId > 0 && baseFolder is LibraryUserFolder<Playlist>)
+                bool isShuffleMonitorNotDue = smartPlaylist.IsShuffleUpdateType
+                    && smartPlaylist.MonitorMode
+                    && !smartPlaylist.IsShuffleDue();
+                if ((isShuffleMonitorNotDue || (smartPlaylist.UpdateType == UpdateType.Live && userItemsProvider == null))
+                    && smartPlaylist.InternalId > 0
+                    && baseFolder is LibraryUserFolder<Playlist>)
                 {
                     smartPlaylist.Log($"Source is {smartPlaylist.Name} {(smartPlaylist.IsShuffleUpdateType ? "[Shuffle:Monitor]" : "[Live]")}");
                     return (baseFolder, GetItemsForFolderId(smartPlaylist, baseFolder.User));

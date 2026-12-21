@@ -40,7 +40,13 @@ namespace SmartPlaylist.Handlers.CommandHandlers
         public BaseItem[] GetItemsToProcess(SmartPlaylist.Domain.SmartPlaylist smartPlaylist, BaseItem[] newItems, BaseItem[] folderItems)
         {
             BaseItem[] ret = null;
-            if (newItems == null)
+            if (!smartPlaylist.SourceType.Equals("Media Items", StringComparison.OrdinalIgnoreCase))
+            {
+                // When SourceType is a specific Playlist/Collection/Smart Playlist, never leak
+                // unrelated Live event items from outside the configured source scope.
+                ret = folderItems;
+            }
+            else if (newItems == null)
             {
                 ret = folderItems;
             }
@@ -57,7 +63,7 @@ namespace SmartPlaylist.Handlers.CommandHandlers
                 ret = folderItems.Union(newItems, new BaseItemComparer()).ToArray();
             }
 
-            return ret == null ? new BaseItem[] { } : ret;
+            return ret == null ? Array.Empty<BaseItem>() : ret;
         }
 
         public async Task Update(SmartPlaylist.Domain.SmartPlaylist smartPlaylist)
@@ -82,10 +88,13 @@ namespace SmartPlaylist.Handlers.CommandHandlers
                 smartPlaylist.Log($"Dealing with {processItems.Length} media items from source.");
                 smartPlaylist.Log($"Query: {smartPlaylist.ExplainRules()}");
                 BaseItem[] newItems;
+                bool isShuffleMonitorNotDue = smartPlaylist.IsShuffleUpdateType
+                    && smartPlaylist.MonitorMode
+                    && !smartPlaylist.IsShuffleDue();
                 bool isFullLibraryScan = items == null
                     && _userItemsProvider != null
                     && smartPlaylist.SourceType.Equals("Media Items", StringComparison.OrdinalIgnoreCase)
-                    && !((smartPlaylist.UpdateType == UpdateType.Live || (smartPlaylist.IsShuffleUpdateType && smartPlaylist.MonitorMode))
+                    && !(isShuffleMonitorNotDue
                         && smartPlaylist.InternalId > 0
                         && folder.user is LibraryUserFolder<Playlist>);
                 using (PerfLogger.Create("FilterPlaylistItems",

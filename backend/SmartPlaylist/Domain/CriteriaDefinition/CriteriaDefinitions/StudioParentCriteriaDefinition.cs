@@ -1,4 +1,5 @@
 
+using System;
 using MediaBrowser.Controller.Entities;
 using SmartPlaylist.Domain.Rule;
 using SmartPlaylist.Domain.Values;
@@ -14,18 +15,38 @@ namespace SmartPlaylist.Domain.CriteriaDefinition.CriteriaDefinitions
 
         public override CriteriaDefinitionType Type => StringDefinitionType.Instance;
 
+        private const int MaxParentDepth = 16;
+
         public override Value GetValue(UserItem item)
         {
-            if (item.Item is Video video && video.SupportsStudios)
-                return ArrayValue<StringValue>.Create(RecurseStudio(video, new HashSet<string>()).Select(StringValue.Create).ToArray());
+            if (item.Item is Video video)
+            {
+                return ArrayValue<StringValue>.Create(CollectStudios(video).Select(StringValue.Create).ToArray());
+            }
 
             return Value.None;
         }
 
-        private HashSet<string> RecurseStudio(BaseItem item, HashSet<string> current)
+        private static HashSet<string> CollectStudios(BaseItem start)
         {
-            item.Studios.Where(x => !current.Contains(x)).ForEach(x => current.Add(x));
-            return (item.Parent != null && item.Parent.SupportsStudios) ? RecurseStudio(item.Parent, current) : current;
+            var current = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var item = start;
+            int depth = 0;
+            while (item != null && depth++ < MaxParentDepth)
+            {
+                if (item.SupportsStudios && item.Studios != null)
+                {
+                    foreach (var studio in item.Studios)
+                    {
+                        if (!string.IsNullOrEmpty(studio))
+                        {
+                            current.Add(studio);
+                        }
+                    }
+                }
+                item = item.Parent;
+            }
+            return current;
         }
     }
 }

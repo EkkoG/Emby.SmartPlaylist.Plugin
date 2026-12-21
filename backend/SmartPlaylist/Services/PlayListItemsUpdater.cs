@@ -74,8 +74,15 @@ namespace SmartPlaylist.Services
             List<BaseItem> toRemove = new List<BaseItem>(currentItems.Except(newItems, (c, n) => c.InternalId == n.InternalId));
             if (toRemove.Any() && folder is LibraryUserFolder<Playlist> playlist)
             {
-                _playlistManager.RemoveFromPlaylist(playlist.InternalId,
-                    toRemove.Select(x => x.ListItemEntryId).ToArray()).ConfigureAwait(true);
+                var entryIds = toRemove
+                    .Select(x => x.ListItemEntryId)
+                    .Where(id => id > 0)
+                    .Distinct()
+                    .ToArray();
+                if (entryIds.Length > 0)
+                {
+                    _playlistManager.RemoveFromPlaylist(playlist.InternalId, entryIds).GetAwaiter().GetResult();
+                }
             }
 
             return toRemove.Count;
@@ -92,7 +99,15 @@ namespace SmartPlaylist.Services
                 BaseItem[] items = playlist.Item.GetChildren(folder.User);
                 if (items != null && items.Length > 0)
                 {
-                    _playlistManager.RemoveFromPlaylist(playlist.InternalId, items.Select(c => c.ListItemEntryId).ToArray()).ConfigureAwait(true);
+                    var entryIds = items
+                        .Select(c => c.ListItemEntryId)
+                        .Where(id => id > 0)
+                        .Distinct()
+                        .ToArray();
+                    if (entryIds.Length > 0)
+                    {
+                        _playlistManager.RemoveFromPlaylist(playlist.InternalId, entryIds).GetAwaiter().GetResult();
+                    }
                 }
                 return items == null ? 0 : items.Length;
             }

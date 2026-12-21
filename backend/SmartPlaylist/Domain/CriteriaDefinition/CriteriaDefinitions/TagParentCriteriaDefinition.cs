@@ -13,15 +13,33 @@ namespace SmartPlaylist.Domain.CriteriaDefinition.CriteriaDefinitions
         public override string Name => "Tag (Tree Crawl)";
         public override CriteriaDefinitionType Type => StringDefinitionType.Instance;
 
+        private const int MaxParentDepth = 16;
+
         public override Value GetValue(UserItem item)
         {
-            return ArrayValue<StringValue>.Create(RecurseTags(item.Item, new HashSet<string>()).Select(StringValue.Create).ToArray());
+            return ArrayValue<StringValue>.Create(CollectTags(item.Item).Select(StringValue.Create).ToArray());
         }
 
-        private HashSet<string> RecurseTags(BaseItem item, HashSet<string> current)
+        private static HashSet<string> CollectTags(BaseItem start)
         {
-            item.Tags.Where(x => !current.Contains(x)).ForEach(x => current.Add(x));
-            return (item.Parent != null && item.Parent.SupportsTags) ? RecurseTags(item.Parent, current) : current;
+            var current = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var item = start;
+            int depth = 0;
+            while (item != null && depth++ < MaxParentDepth)
+            {
+                if (item.SupportsTags && item.Tags != null)
+                {
+                    foreach (var tag in item.Tags)
+                    {
+                        if (!string.IsNullOrEmpty(tag))
+                        {
+                            current.Add(tag);
+                        }
+                    }
+                }
+                item = item.Parent;
+            }
+            return current;
         }
     }
 }
