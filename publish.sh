@@ -1,18 +1,28 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-version=2.6.0.1
+version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' backend/SmartPlaylist/SmartPlaylist.csproj | head -n 1 | tr -d '[:space:]')
+if [[ -z "$version" ]]; then
+  echo "Failed to read <Version> from backend/SmartPlaylist/SmartPlaylist.csproj" >&2
+  exit 1
+fi
+
 rm -f backend/SmartPlaylist/Configuration/smartplaylist.*.js backend/SmartPlaylist/Configuration/smartplaylist.*.css
-cd frontend
-yarn install
-yarn build
-cd ../backend
-rm -rf SmartPlaylist/bin/Release
-dotnet publish SmartPlaylist/SmartPlaylist.csproj --configuration Release
-cd SmartPlaylist/bin/Release/netstandard2.0/publish
-rm -f "SmartPlaylist-${version}.zip"
-zip "SmartPlaylist-${version}.zip" SmartPlaylist.dll
-mkdir -p ../../../../../../Release
-rm -f "../../../../../../Release/SmartPlaylist-${version}.zip"
-cp "SmartPlaylist-${version}.zip" ../../../../../../Release/
-ls -lh .
+(
+  cd frontend
+  NODE_OPTIONS=--openssl-legacy-provider yarn install --frozen-lockfile --ignore-engines
+  NODE_OPTIONS=--openssl-legacy-provider yarn build
+)
+
+dotnet test backend/SmartPlaylist.Tests/SmartPlaylist.Tests.csproj --configuration Release --verbosity minimal
+rm -rf backend/SmartPlaylist/bin/Release
+dotnet publish backend/SmartPlaylist/SmartPlaylist.csproj --configuration Release
+
+mkdir -p Release
+(
+  cd backend/SmartPlaylist/bin/Release/netstandard2.0/publish
+  rm -f "SmartPlaylist-${version}.zip"
+  zip -9 -X "SmartPlaylist-${version}.zip" SmartPlaylist.dll
+  cp "SmartPlaylist-${version}.zip" ../../../../../../Release/
+  ls -lh SmartPlaylist.dll "SmartPlaylist-${version}.zip"
+)

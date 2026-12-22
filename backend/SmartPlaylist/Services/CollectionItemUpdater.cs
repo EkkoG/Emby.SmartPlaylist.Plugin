@@ -45,7 +45,14 @@ namespace SmartPlaylist.Services
                     Name = folder.SmartPlaylist.Name
                 });
 
-                ret = (result.InternalId, $"Completed - (Added {newItems.Count()} to new collection)");
+                if (result != null)
+                {
+                    ret = (result.InternalId, $"Completed - (Added {newItems.Count()} to new collection)");
+                }
+                else
+                {
+                    ret = (-1, "Error creating collection");
+                }
 
             }
             else
@@ -54,13 +61,21 @@ namespace SmartPlaylist.Services
             return ret;
         }
 
+        private static BoxSet TryGetBoxSet(UserFolder folder)
+        {
+            if (folder is LibraryUserFolder<BoxSet> boxSetFolder) return boxSetFolder.Item;
+            if (folder is LibraryUserFolder<Folder> genericFolder) return genericFolder.Item as BoxSet;
+            return null;
+        }
+
         public int RemoveItems(UserFolder folder, BaseItem[] currentItems, BaseItem[] newItems)
         {
             List<BaseItem> toRemove = new List<BaseItem>(currentItems.Except(newItems, (c, n) => c.InternalId == n.InternalId));
 
-            if (toRemove.Any() && folder is LibraryUserFolder<Folder> collectionFolder)
+            var boxSet = TryGetBoxSet(folder);
+            if (toRemove.Any() && boxSet != null)
             {
-                _collectionManager.RemoveFromCollection((BoxSet)collectionFolder.Item, toRemove.Select(i => i.InternalId).ToArray());
+                _collectionManager.RemoveFromCollection(boxSet, toRemove.Select(i => i.InternalId).ToArray());
             }
 
             return toRemove.Count;
@@ -136,12 +151,13 @@ namespace SmartPlaylist.Services
 
         public int ClearPlaylist(UserFolder folder)
         {
-            if (folder is LibraryUserFolder<Folder> collectionFolder)
+            var boxSet = TryGetBoxSet(folder);
+            if (boxSet != null)
             {
-                BaseItem[] items = collectionFolder.GetItems();
+                BaseItem[] items = folder.GetItems();
                 if (items.Length > 0)
                 {
-                    _collectionManager.RemoveFromCollection((BoxSet)collectionFolder.Item, items.Select(i => i.InternalId).ToArray());
+                    _collectionManager.RemoveFromCollection(boxSet, items.Select(i => i.InternalId).ToArray());
                 }
 
                 return items.Length;

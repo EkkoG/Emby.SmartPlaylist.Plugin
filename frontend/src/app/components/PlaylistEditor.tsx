@@ -78,23 +78,35 @@ export const PlaylistEditor: React.FC<PlaylistEditorProps> = () => {
                         values={SourceTypes.map(x => x)}
                         value={basicData.sourceType}
                         onChange={newVal => {
-                            sourceItems = appContext.getSourcesFor(newVal);
+                            const nextSources = appContext.getSourcesFor(newVal);
                             updateBasicData({
                                 sourceType: newVal,
-                                source: sourceItems[0],
+                                source: nextSources.length > 0 ? nextSources[0] : undefined,
                                 monitorMode: false
                             });
                         }}
                         style={{ width: '150px' }}
                     />
-                    {basicData.sourceType !== SourceTypes[0] && <Select
-                        label='Source'
-                        values={sourceItems.map(x => x.name)}
-                        value={basicData.source.name}
-                        onChange={newVal => updateBasicData({
-                            source: sourceItems.filter(x => x.name === newVal)[0]
-                        })}
-                    />}
+                    {basicData.sourceType !== SourceTypes[0] && (
+                        sourceItems.length > 0 ? (
+                            <Select
+                                label='Source'
+                                values={sourceItems.map(x => x.name)}
+                                value={(basicData.source && basicData.source.name) || sourceItems[0].name}
+                                onChange={newVal => updateBasicData({
+                                    source: sourceItems.find(x => x.name === newVal) || sourceItems[0]
+                                })}
+                            />
+                        ) : (
+                            <Select
+                                label='Source'
+                                disabled={true}
+                                values={['(No sources available)']}
+                                value='(No sources available)'
+                                onChange={() => {}}
+                            />
+                        )
+                    )}
                     <Input
                         maxWidth={true}
                         value={basicData.name}
@@ -110,15 +122,11 @@ export const PlaylistEditor: React.FC<PlaylistEditorProps> = () => {
                         values={UpdateTypes.map(x => x)}
                         value={basicData.updateType}
                         onChange={newVal => {
+                            const nextIsShuffle = newVal.indexOf('Shuffle') !== -1;
                             updateBasicData({
                                 updateType: newVal,
+                                ...(nextIsShuffle ? {} : { monitorMode: false }),
                             });
-
-                            if (!isShuffleUpdateType()) {
-                                updateBasicData({
-                                    monitorMode: false
-                                })
-                            }
                         }}
                         style={{ width: '120px' }}
                     />

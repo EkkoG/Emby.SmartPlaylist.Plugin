@@ -92,11 +92,27 @@ namespace SmartPlaylist.PerfLoggerDecorators.Services
             }
         }
 
+        public override BaseItem[] GetAllPlaylists(User user)
+        {
+            using (PerfLogger.Create("GetAll", () => new { userId = user?.Id }))
+            {
+                return _decorated.GetAllPlaylists(user);
+            }
+        }
+
         public override BaseItem[] GetAllCollections()
         {
             using (PerfLogger.Create("GetAll", () => new { }))
             {
                 return _decorated.GetAllCollections();
+            }
+        }
+
+        public override BaseItem[] GetAllCollections(User user)
+        {
+            using (PerfLogger.Create("GetAll", () => new { userId = user?.Id }))
+            {
+                return _decorated.GetAllCollections(user);
             }
         }
 

@@ -1,4 +1,5 @@
-﻿using SmartPlaylist.Domain.Values;
+﻿using System.Linq;
+using SmartPlaylist.Domain.Values;
 
 namespace SmartPlaylist.Domain.Operator.Operators.NumberOperators
 {
@@ -9,17 +10,21 @@ namespace SmartPlaylist.Domain.Operator.Operators.NumberOperators
 
         public override bool Compare(Value itemValue, Value value)
         {
+            if (itemValue is ArrayValue<NumberValue> arrayValues)
+            {
+                return Compare(arrayValues, value as NumberValue);
+            }
             return Compare(itemValue as NumberValue, value as NumberValue);
         }
 
         public override bool Compare(NumberValue itemValue, NumberValue value)
         {
-            return itemValue.Value < value.Value;
+            return itemValue != null && value != null && itemValue.Value < value.Value;
         }
 
         public override bool Compare(ArrayValue<NumberValue> itemValues, NumberValue value)
         {
-            throw new System.NotImplementedException();
+            return itemValues != null && value != null && itemValues.Values.Any(x => x != null && x.Value < value.Value);
         }
     }
 }

@@ -22,6 +22,7 @@ import { ToastContainer } from 'react-toastify';
 
 export type AppProps = {
     appId: string;
+    refreshKey?: number;
 };
 
 enum UIFlags {
@@ -42,7 +43,7 @@ export const App: React.FC<AppProps> = props => {
 
     React.useEffect(() => {
         loadPlaylists();
-    }, [props.appId]);
+    }, [props.appId, props.refreshKey]);
 
     const {
         addNewPlaylist,
@@ -59,13 +60,17 @@ export const App: React.FC<AppProps> = props => {
     } = appContext;
 
     function loadPlaylists() {
-        loadAppData(props.appId).then((appData: AppData) => {
-            try {
-                appContext.loadAppData(appData);
-            } catch (e) {
-                showError({ label: "Error loading playlists", content: e, modal: false });
-            }
-        });
+        loadAppData(props.appId)
+            .then((appData: AppData) => {
+                try {
+                    appContext.loadAppData(appData);
+                } catch (e) {
+                    showError({ label: "Error loading playlists", content: e, modal: false });
+                }
+            })
+            .catch(err => {
+                showError({ label: "Error loading playlists", content: err, modal: false });
+            });
     }
 
     const editedPlaylist = getEditedPlaylist();
@@ -100,7 +105,7 @@ export const App: React.FC<AppProps> = props => {
                     />
                 )}
 
-                <ToastContainer containerId='appToast' />
+                <ToastContainer enableMultiContainer containerId='appToast' />
 
                 {(loaded && appContext.getPlaylists().length === 0) && (
                     <>
@@ -192,8 +197,13 @@ export const App: React.FC<AppProps> = props => {
                         playlists={appContext.getPlaylists()}
                         onClose={() => setUIFlag(UIFlags.None)}
                         onConfirm={(ids) => doUIFlagResponse(() => {
-                            if (ids.length !== 0)
-                                openUrl(`../smartplaylist/export/${window.btoa(ids.join(','))}`, false);
+                            if (ids.length !== 0) {
+                                const payload = window.btoa(ids.join(','))
+                                    .replace(/\+/g, '-')
+                                    .replace(/\//g, '_')
+                                    .replace(/=+$/, '');
+                                openUrl(`smartplaylist/export/${payload}`, false);
+                            }
                         }, 'Error exporting')}
                     />
                 )}

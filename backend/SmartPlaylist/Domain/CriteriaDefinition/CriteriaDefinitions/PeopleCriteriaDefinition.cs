@@ -12,12 +12,13 @@ namespace SmartPlaylist.Domain.CriteriaDefinition.CriteriaDefinitions
         public override CriteriaDefinitionType Type => StringDefinitionType.Instance;
         public override Value GetValue(UserItem item)
         {
-            if (item.Item is Video video && video.SupportsPeople)
+            if (item?.Item is Video video && video.SupportsPeople && Plugin.Instance?.LibraryManager != null)
             {
                 var peoples = Plugin.Instance.LibraryManager.GetItemPeople(item.Item);
+                if (peoples == null) return Value.None;
 
-                return ArrayValue<StringValue>.Create(peoples.Where(x => PersonTypes.Any(x.IsType))
-                    .Select(x => x.Name)?.OrderBy(x => x)?.Select(StringValue.Create).ToArray());
+                return ArrayValue<StringValue>.Create(peoples.Where(x => x != null && PersonTypes.Any(x.IsType))
+                    .Select(x => x.Name).Where(x => !string.IsNullOrEmpty(x)).OrderBy(x => x).Select(StringValue.Create).ToArray());
             }
 
             return Value.None;

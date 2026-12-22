@@ -23,7 +23,7 @@ namespace SmartPlaylist.Infrastructure
 
                 var propsStr = StructuredParamsBuilder.BuildStr(logParams);
                 message = $"{message} {propsStr}";
-                Logger.Instance.LogDebug(message);
+                Logger.Instance?.LogDebug(message);
             };
         }
 

@@ -76,7 +76,7 @@ export const Import: React.FC<ImportProps> = props => {
                         }}
                         maxSize={1048576}
                         maxFiles={1}
-                        accept={{ 'application/zip': [] }}
+                        accept={{ 'application/zip': ['.zip'], 'application/x-zip-compressed': ['.zip'] }}
                     >
                         {({ getRootProps, getInputProps }) => (
                             <div className='import-drop-zone'>

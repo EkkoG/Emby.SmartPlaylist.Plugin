@@ -37,16 +37,6 @@ public static class Getter
 
     public static Dictionary<FavoriteLikedEnum, ListValue> FavoriteLiked => _favLikedNon;
 
-    private static ListValue[] CreateListValues(Func<ListValue[]> funct, string def = "")
-    {
-        ListValue[] ret = funct.Invoke();
-        if (ret == null || ret.Length == 0)
-        {
-            ret = new[] { ListValue.Create(def) };
-        }
-        return ret;
-    }
-
     /// <summary>
     /// Invokes ILibraryManager string-query methods compatibly across Emby 4.8 (without CancellationToken)
     /// and Emby 4.9/4.10+ (with trailing CancellationToken).
@@ -155,7 +145,7 @@ public static class Getter
 
     private static ListValue[] GetOrLoadCached(ref ListValue[] cacheField, Func<ILibraryManager, ListValue[]> loader, string defaultValue = "")
     {
-        var current = cacheField;
+        var current = Volatile.Read(ref cacheField);
         if (current != null)
         {
             return current;
@@ -170,23 +160,38 @@ public static class Getter
 
         lock (_cacheLock)
         {
-            if (cacheField == null)
+            current = Volatile.Read(ref cacheField);
+            if (current != null)
             {
-                cacheField = CreateListValues(() => loader(libraryManager), defaultValue);
+                return current;
             }
-            return cacheField;
+
+            var loaded = loader(libraryManager);
+            if (loaded != null && loaded.Length > 0)
+            {
+                Volatile.Write(ref cacheField, loaded);
+                return loaded;
+            }
+
+            // Do not permanently cache an empty fallback on an empty or initializing library.
+            return new[] { ListValue.Create(defaultValue) };
         }
     }
 
     public static ListValue[] Genres => GetOrLoadCached(
         ref _genre,
-        lm => lm.GetGenres(new InternalItemsQuery()).Items
-            .Select(x => x.Item1?.ToString())
-            .Where(x => !string.IsNullOrEmpty(x))
-            .Distinct()
-            .OrderBy(x => x)
-            .Select(x => ListValue.Create(x))
-            .ToArray(),
+        lm =>
+        {
+            var genreItems = lm.GetGenres(new InternalItemsQuery())?.Items;
+            if (genreItems == null) return Array.Empty<ListValue>();
+            return genreItems
+                .Select(x => x?.Item1?.ToString())
+                .Where(x => !string.IsNullOrEmpty(x))
+                .Distinct()
+                .OrderBy(x => x)
+                .Select(x => ListValue.Create(x))
+                .ToArray();
+        },
         "None");
 
     public static ListValue[] OfficialRatings => GetOrLoadCached(
@@ -197,11 +202,15 @@ public static class Getter
             {
                 QueryResult<BaseItem> result = lm.QueryItems(new InternalItemsQuery
                 {
-                    HasOfficialRating = true
+                    HasOfficialRating = true,
+                    DtoOptions = new MediaBrowser.Controller.Dto.DtoOptions(true)
+                    {
+                        EnableImages = false
+                    }
                 });
 
-                return result.Items
-                    .Select(x => x.OfficialRating)
+                return (result?.Items ?? Array.Empty<BaseItem>())
+                    .Select(x => x?.OfficialRating)
                     .Where(x => !string.IsNullOrEmpty(x))
                     .Distinct()
                     .OrderBy(x => x)
@@ -211,7 +220,7 @@ public static class Getter
             catch (Exception ex)
             {
                 Plugin.Instance?.Logger?.ErrorException("Error loading official ratings.", ex);
-                throw;
+                return Array.Empty<ListValue>();
             }
         });
 
@@ -219,21 +228,24 @@ public static class Getter
     {
         get
         {
-            if (_supportedTypes == null)
+            var current = Volatile.Read(ref _supportedTypes);
+            if (current == null)
             {
                 lock (_cacheLock)
                 {
-                    if (_supportedTypes == null)
+                    current = Volatile.Read(ref _supportedTypes);
+                    if (current == null)
                     {
-                        _supportedTypes = Const.SupportedItemTypes
+                        current = Const.SupportedItemTypes
                             .OrderBy(x => x.MediaType.Name)
                             .Select(s => ListMapValue.Create(s.Description, s.MediaType.Name))
                             .Cast<Value>()
                             .ToArray();
+                        Volatile.Write(ref _supportedTypes, current);
                     }
                 }
             }
-            return _supportedTypes;
+            return current;
         }
     }
 

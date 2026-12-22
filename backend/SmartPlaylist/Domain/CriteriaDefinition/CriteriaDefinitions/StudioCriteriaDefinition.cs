@@ -15,7 +15,7 @@ namespace SmartPlaylist.Domain.CriteriaDefinition.CriteriaDefinitions
 
         public override Value GetValue(UserItem item)
         {
-            if (item.Item is Video video && video.SupportsStudios)
+            if (item?.Item is Video video && video.SupportsStudios && video.Studios != null)
                 return ArrayValue<StringValue>.Create(video.Studios.Select(StringValue.Create).ToArray());
 
             return Value.None;

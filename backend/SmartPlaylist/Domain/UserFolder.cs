@@ -63,7 +63,9 @@ namespace SmartPlaylist.Domain
 
             if (folderIdSet.Count == 0)
             {
-                return nonFolders.ToArray();
+                return nonFolders
+                    .Distinct(new BaseItemEqualByInternalId())
+                    .ToArray();
             }
 
             var folderIds = folderIdSet.ToArray();

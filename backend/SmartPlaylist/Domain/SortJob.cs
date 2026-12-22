@@ -65,21 +65,22 @@ namespace SmartPlaylist.Domain
 
             switch (UpdateType)
             {
-                case UpdateType.Daily:
-                    NextUpdate = now.AddDays(1);
-                    break;
                 case UpdateType.Weekly:
                     NextUpdate = now.AddDays(7);
                     break;
                 case UpdateType.Monthly:
                     NextUpdate = now.AddMonths(1);
                     break;
+                case UpdateType.Daily:
+                default:
+                    NextUpdate = now.AddDays(1);
+                    break;
             }
         }
 
         public bool AvailableToSort()
         {
-            return Enabled && (DateTimeOffset.Now > NextUpdate.Value);
+            return Enabled && (!NextUpdate.HasValue || DateTimeOffset.Now > NextUpdate.Value);
         }
 
         public IOrder[] GetOrders()

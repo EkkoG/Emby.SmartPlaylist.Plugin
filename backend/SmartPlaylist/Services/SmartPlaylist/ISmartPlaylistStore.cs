@@ -22,6 +22,7 @@ namespace SmartPlaylist.Services.SmartPlaylist
         bool Exists(Guid userId, string smartPlaylistId);
 
         Task<string> ExportAsync(string[] smartPlaylistIds);
-        Task<string> ImportAsync(byte[] fileData, Guid userId);
+        Task<string> ExportAsync(System.Collections.Generic.IEnumerable<(Guid UserId, string Id)> entries);
+        Task<string> ImportAsync(byte[] fileData, Guid userId, bool allowCollections = true);
     }
 }

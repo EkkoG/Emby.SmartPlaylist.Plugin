@@ -48,6 +48,8 @@ namespace SmartPlaylist.Services
         public abstract void Remove(Domain.SmartPlaylist smartPlaylist);
         public abstract BaseItem[] GetAllPlaylists();
         public abstract BaseItem[] GetAllCollections();
+        public virtual BaseItem[] GetAllPlaylists(User user) => GetAllPlaylists();
+        public virtual BaseItem[] GetAllCollections(User user) => GetAllCollections();
         public abstract long[] GetItemsIdsForFolderId(Guid folderId, User user);
         public abstract BaseItem[] GetItemsForFolderId(Guid folderId, User user);
         public abstract BaseItem[] GetItemsForFolderId(Domain.SmartPlaylist smartPlaylist, User user);
@@ -83,7 +85,7 @@ namespace SmartPlaylist.Services
 
             Folder folder = null;
             if (smartPlaylist.InternalId > 0)
-                folder = (Folder)_libraryManager.GetItemById(smartPlaylist.InternalId);
+                folder = _libraryManager.GetItemById(smartPlaylist.InternalId) as Folder;
 
             if (folder == null)
                 folder = FindCollectionFolder(smartPlaylist, collectionName);
@@ -119,7 +121,7 @@ namespace SmartPlaylist.Services
 
             Playlist folder = null;
             if (smartPlaylist.InternalId > 0)
-                folder = (Playlist)_libraryManager.GetItemById(smartPlaylist.InternalId);
+                folder = _libraryManager.GetItemById(smartPlaylist.InternalId) as Playlist;
 
             if (folder == null)
                 folder = FindPlaylistFolder(smartPlaylist, playlistName);
@@ -144,7 +146,7 @@ namespace SmartPlaylist.Services
         public override void Remove(Domain.SmartPlaylist smartPlaylist)
         {
             if (smartPlaylist.OriginalSmartType == SmartType.Collection)
-                Remove<Folder>(smartPlaylist, _collectionItemUpdater, GetUser(smartPlaylist.UserId), () => { return FindCollectionFolder(smartPlaylist, smartPlaylist.Name); });
+                Remove<BoxSet>(smartPlaylist, _collectionItemUpdater, GetUser(smartPlaylist.UserId), () => { return FindCollectionFolder(smartPlaylist, smartPlaylist.Name); });
             else if (smartPlaylist.OriginalSmartType == SmartType.Playlist)
                 Remove<Playlist>(smartPlaylist, _playListItemsUpdater, GetUser(smartPlaylist.UserId), () => { return FindPlaylistFolder(smartPlaylist, smartPlaylist.Name); });
         }
@@ -152,44 +154,49 @@ namespace SmartPlaylist.Services
         private void Remove<T>(Domain.SmartPlaylist smartPlaylist, IFolderItemsUpdater folderItemsUpdater, User user, Func<Folder> action) where T : Folder
         {
             BaseItem baseFolder = smartPlaylist.InternalId > 0 ? _libraryManager.GetItemById(smartPlaylist.InternalId) : action();
-            if (baseFolder != null)
+            if (baseFolder is T typedFolder)
             {
-                if (baseFolder is T)
-                {
-                    LibraryUserFolder<T> folder = new LibraryUserFolder<T>(user, (T)baseFolder, smartPlaylist);
-                    folderItemsUpdater.RemoveItems(folder, folder.GetItems(), new BaseItem[] { });
-                }
+                LibraryUserFolder<T> folder = new LibraryUserFolder<T>(user, typedFolder, smartPlaylist);
+                folderItemsUpdater.RemoveItems(folder, folder.GetItems(), new BaseItem[] { });
 
                 try
                 {
-                    _libraryManager.DeleteItem(baseFolder, new DeleteOptions()
+                    _libraryManager.DeleteItem(typedFolder, new DeleteOptions()
                     {
                         DeleteFileLocation = true
                     });
                 }
                 catch (Exception)
                 {
-                    _libraryManager.DeleteItems(new long[] { baseFolder.InternalId });
-                }//TODO: This needs to be fixed, as it work intermittently, but we don't want to crash out.
+                    _libraryManager.DeleteItems(new long[] { typedFolder.InternalId });
+                }
             }
         }
 
         public override BaseItem[] GetAllPlaylists()
         {
-            return _libraryManager.GetItemsResult(new InternalItemsQuery
-            {
-                IncludeItemTypes = new[] { typeof(Playlist).Name },
-                Recursive = true
-            }).Items.ToArray();
+            return GetAllPlaylists(null);
+        }
+
+        public override BaseItem[] GetAllPlaylists(User user)
+        {
+            var query = user != null ? new InternalItemsQuery(user) : new InternalItemsQuery();
+            query.IncludeItemTypes = new[] { typeof(Playlist).Name };
+            query.Recursive = true;
+            return _libraryManager.GetItemsResult(query).Items.ToArray();
         }
 
         public override BaseItem[] GetAllCollections()
         {
-            return _libraryManager.GetItemsResult(new InternalItemsQuery
-            {
-                IncludeItemTypes = new[] { "collections", "Boxset" },
-                Recursive = true
-            }).Items.ToArray();
+            return GetAllCollections(null);
+        }
+
+        public override BaseItem[] GetAllCollections(User user)
+        {
+            var query = user != null ? new InternalItemsQuery(user) : new InternalItemsQuery();
+            query.IncludeItemTypes = new[] { "collections", "Boxset" };
+            query.Recursive = true;
+            return _libraryManager.GetItemsResult(query).Items.ToArray();
         }
 
         public override BaseItem[] GetItemsForFolderId(Guid folderId, User user)
@@ -209,12 +216,16 @@ namespace SmartPlaylist.Services
             return results.ToArray();
         }
 
+        private const int MaxLinkedChainDepth = 8;
+        private static readonly System.Threading.AsyncLocal<HashSet<Guid>> ActiveLinkedChain =
+            new System.Threading.AsyncLocal<HashSet<Guid>>();
+
         public override long[] GetItemsIdsForFolderId(Guid folderId, User user)
         {
-            return (_libraryManager.GetItemById(folderId) as Folder).GetChildrenIds(new InternalItemsQuery(user)
+            return (_libraryManager.GetItemById(folderId) as Folder)?.GetChildrenIds(new InternalItemsQuery(user)
             {
                 Recursive = false
-            });
+            }) ?? Array.Empty<long>();
         }
 
         private HashSet<BaseItem> RecurseToChildren(BaseItem item, User user, HashSet<BaseItem> current)
@@ -236,23 +247,67 @@ namespace SmartPlaylist.Services
         {
             var baseFolder = GetUserPlaylistOrCollectionFolder(smartPlaylist);
 
-            if (smartPlaylist.SourceType.Equals("Playlist", StringComparison.OrdinalIgnoreCase) || smartPlaylist.SourceType.Equals("Collection", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(smartPlaylist.SourceType, "Playlist", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(smartPlaylist.SourceType, "Collection", StringComparison.OrdinalIgnoreCase))
             {
+                if (smartPlaylist.Source == null || !Guid.TryParse(smartPlaylist.Source.Id, out var sourceFolderId))
+                {
+                    throw new InvalidOperationException("Configured source playlist or collection identifier is missing or invalid.");
+                }
                 smartPlaylist.Log($"Source is {smartPlaylist.Source.Name} [{smartPlaylist.SourceType}] ");
-                return (baseFolder, GetItemsForFolderId(Guid.Parse(smartPlaylist.Source.Id), baseFolder.User));
+                return (baseFolder, GetItemsForFolderId(sourceFolderId, baseFolder.User));
             }
-            else if (smartPlaylist.SourceType.Equals("Smart Playlist (Execute)", StringComparison.OrdinalIgnoreCase))
+            else if (string.Equals(smartPlaylist.SourceType, "Smart Playlist (Execute)", StringComparison.OrdinalIgnoreCase))
             {
-                var linkedPlaylistDto = await _playlistStore.GetSmartPlaylistAsync(Guid.Parse(smartPlaylist.Source.Id));
-                if (linkedPlaylistDto.InternalId == -1)
-                    throw new Exception("Base linked playlist does not contain any source items.");
+                if (smartPlaylist.Source == null || !Guid.TryParse(smartPlaylist.Source.Id, out var linkedId))
+                {
+                    throw new InvalidOperationException("Linked Smart Playlist source is missing or invalid.");
+                }
 
-                Domain.SmartPlaylist linkedSmartPlaylist = new Domain.SmartPlaylist(linkedPlaylistDto);
+                var previousChain = ActiveLinkedChain.Value;
+                var visited = previousChain != null ? new HashSet<Guid>(previousChain) : new HashSet<Guid>();
+                visited.Add(smartPlaylist.Id);
+                if (visited.Contains(linkedId))
+                {
+                    throw new InvalidOperationException($"Circular Smart Playlist chain detected referencing '{linkedId:D}'.");
+                }
+                if (visited.Count > MaxLinkedChainDepth)
+                {
+                    throw new InvalidOperationException($"Smart Playlist chain exceeded maximum depth ({MaxLinkedChainDepth}).");
+                }
+
+                var linkedPlaylistDto = await _playlistStore.GetSmartPlaylistAsync(linkedId).ConfigureAwait(false);
+                if (linkedPlaylistDto == null)
+                {
+                    throw new InvalidOperationException("Base linked playlist was not found.");
+                }
+                if (linkedPlaylistDto.UserId != smartPlaylist.UserId && !(baseFolder.User?.Policy?.IsAdministrator ?? false))
+                {
+                    throw new UnauthorizedAccessException("Access denied to another user's linked smart playlist.");
+                }
+
                 smartPlaylist.Log($"Source is {smartPlaylist.Source.Name} [{smartPlaylist.SourceType}] ");
                 smartPlaylist.Log($"Executing base linked playlist: {smartPlaylist.Source.Name}");
-                await Plugin.Instance.SmartPlaylistCommandHandler.HandleAsync(new UpdateSmartPlaylistCommand(Guid.Parse(smartPlaylist.Source.Id), ExecutionModes.LinkedAsSource));
+                try
+                {
+                    ActiveLinkedChain.Value = visited;
+                    await Plugin.Instance.SmartPlaylistCommandHandler
+                        .HandleAsync(new UpdateSmartPlaylistCommand(linkedId, ExecutionModes.LinkedAsSource))
+                        .ConfigureAwait(false);
+                }
+                finally
+                {
+                    ActiveLinkedChain.Value = previousChain;
+                }
                 smartPlaylist.Log("Base linked playlist execution completed.");
 
+                var refreshedDto = await _playlistStore.GetSmartPlaylistAsync(linkedId).ConfigureAwait(false) ?? linkedPlaylistDto;
+                if (refreshedDto.InternalId == -1)
+                {
+                    return (baseFolder, Array.Empty<BaseItem>());
+                }
+
+                Domain.SmartPlaylist linkedSmartPlaylist = new Domain.SmartPlaylist(refreshedDto);
                 return (baseFolder, GetItemsForFolderId(linkedSmartPlaylist, baseFolder.User));
             }
             else

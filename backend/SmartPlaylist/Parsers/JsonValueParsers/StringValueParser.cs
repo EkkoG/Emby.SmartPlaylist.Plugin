@@ -5,7 +5,7 @@ namespace SmartPlaylist.Parsers.JsonValueParsers
 {
     public class StringValueParser : JsonValueParser
     {
-        public static Regex ParseRegEx = new Regex("{kind:string,value:(.*)}", RegexOptions.IgnoreCase);
+        public static Regex ParseRegEx = new Regex(@"^\{kind:string,value:(.*)\}$", RegexOptions.IgnoreCase | RegexOptions.Singleline);
 
         public override bool TryParse(string value, out Value val)
         {
@@ -13,7 +13,7 @@ namespace SmartPlaylist.Parsers.JsonValueParsers
             var match = ParseRegEx.Match(value);
             if (match.Success)
             {
-                val = StringValue.Create(match.Groups[1].Value);
+                val = StringValue.Create(UnquoteJsv(match.Groups[1].Value));
                 return true;
             }
 

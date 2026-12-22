@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from '~/app';
+import { dismissToast } from '~/common/helpers/utils';
 
 const rootRegistry: WeakMap<Element, any> =
     (window as any).__smartPlaylistRoots || ((window as any).__smartPlaylistRoots = new WeakMap<Element, any>());
@@ -30,7 +31,7 @@ function unmountMounted(mounted: { appElement: Element; root: any } | null): voi
     }
 }
 
-function mountApp(view?: Element | null): { appElement: Element; root: any } | null {
+function mountApp(view?: Element | null, refreshKey = 0): { appElement: Element; root: any } | null {
     const appElement = findRootElement(view);
     if (!appElement) {
         return null;
@@ -40,7 +41,7 @@ function mountApp(view?: Element | null): { appElement: Element; root: any } | n
         root = createRoot(appElement);
         rootRegistry.set(appElement, root);
     }
-    root.render(<App appId={appElement.getAttribute('data-app-id')} />);
+    root.render(<App appId={appElement.getAttribute('data-app-id')} refreshKey={refreshKey} />);
     return { appElement, root };
 }
 
@@ -54,7 +55,9 @@ function mountApp(view?: Element | null): { appElement: Element; root: any } | n
 function SmartPlaylistController(this: any, view?: Element, _params?: any) {
     const self = this;
     let destroyed = false;
-    let mounted = mountApp(view);
+    let refreshKey = 0;
+    let hasShownOnce = false;
+    let mounted = mountApp(view, refreshKey);
 
     const onViewShow = () => {
         if (destroyed) {
@@ -65,12 +68,30 @@ function SmartPlaylistController(this: any, view?: Element, _params?: any) {
             mounted = null;
         }
         if (!mounted) {
-            mounted = mountApp(view);
+            refreshKey += 1;
+            mounted = mountApp(view, refreshKey);
+        } else if (hasShownOnce) {
+            // Refresh cached views on re-entry (e.g., external updates or Emby user switches).
+            refreshKey += 1;
+            mounted = mountApp(view, refreshKey);
+        }
+        hasShownOnce = true;
+    };
+
+    const onViewHide = () => {
+        dismissToast();
+    };
+
+    const onViewDestroy = () => {
+        if (typeof self.destroy === 'function') {
+            self.destroy();
         }
     };
 
     if (view && typeof view.addEventListener === 'function') {
         view.addEventListener('viewshow', onViewShow);
+        view.addEventListener('viewhide', onViewHide);
+        view.addEventListener('viewdestroy', onViewDestroy);
     }
 
     const baseDestroy = typeof self.destroy === 'function' ? self.destroy : null;
@@ -79,8 +100,11 @@ function SmartPlaylistController(this: any, view?: Element, _params?: any) {
             return;
         }
         destroyed = true;
+        dismissToast();
         if (view && typeof view.removeEventListener === 'function') {
             view.removeEventListener('viewshow', onViewShow);
+            view.removeEventListener('viewhide', onViewHide);
+            view.removeEventListener('viewdestroy', onViewDestroy);
         }
         unmountMounted(mounted);
         mounted = null;
@@ -92,13 +116,7 @@ function SmartPlaylistController(this: any, view?: Element, _params?: any) {
 
 // Standalone dev server fallback (outside Emby's AMD RequireJS loader).
 if (typeof (window as any).define !== 'function' || !(window as any).define.amd) {
-    mountApp(null);
-}
-
-if (process.env.NODE_ENV !== 'production') {
-    // tslint:disable-next-line:no-var-requires
-    const { whyDidYouUpdate } = require('why-did-you-update');
-    whyDidYouUpdate(React);
+    mountApp(null, 0);
 }
 
 export default SmartPlaylistController;

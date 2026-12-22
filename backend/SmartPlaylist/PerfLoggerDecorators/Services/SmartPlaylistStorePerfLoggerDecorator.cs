@@ -97,6 +97,14 @@ namespace SmartPlaylist.PerfLoggerDecorators.Services
             }
         }
 
+        public async Task<string> ExportAsync(System.Collections.Generic.IEnumerable<(Guid UserId, string Id)> entries)
+        {
+            using (PerfLogger.Create("Exporting"))
+            {
+                return await _decorated.ExportAsync(entries).ConfigureAwait(false);
+            }
+        }
+
         public void Delete(string path)
         {
             using (PerfLogger.Create($"Deleting file: {path}"))
@@ -105,12 +113,12 @@ namespace SmartPlaylist.PerfLoggerDecorators.Services
             }
         }
 
-        public async Task<string> ImportAsync(byte[] fileData, Guid userId)
+        public async Task<string> ImportAsync(byte[] fileData, Guid userId, bool allowCollections = true)
         {
             string result;
             using (PerfLogger.Create($"Importing"))
             {
-                result = await _decorated.ImportAsync(fileData, userId).ConfigureAwait(false);
+                result = await _decorated.ImportAsync(fileData, userId, allowCollections).ConfigureAwait(false);
                 return result;
             }
         }

@@ -8,7 +8,7 @@ const { TypedCssModulesPlugin } = require('typed-css-modules-webpack-plugin');
 
 const MiniCssExtractPlugin = require('mini-css-extract-plugin');
 const MiniCssExtractPluginConfig = new MiniCssExtractPlugin({
-    filename: 'smartplaylist.2.6.0.1.css',
+    filename: 'smartplaylist.2.6.1.0.css',
 });
 const outDir = path.join(__dirname, '../backend/SmartPlaylist/Configuration');
 const srcRoot = path.resolve(__dirname, './src');
@@ -56,7 +56,6 @@ module.exports = {
     optimization: {
         minimizer: [
             new TerserJSPlugin({
-                parallel: true,
                 parallel: 4,
                 extractComments: false,
                 terserOptions: { output: { comments: false } },
@@ -78,7 +77,7 @@ module.exports = {
 
     output: {
         path: outDir,
-        filename: 'smartplaylist.2.6.0.1.js',
+        filename: 'smartplaylist.2.6.1.0.js',
         library: {
             type: 'amd',
             export: 'default',

@@ -20,9 +20,12 @@ export type ListItemProps = {
 
 export const ListItem: React.FC<ListItemProps> = props => {
     const mainStyle = "listItem listItem-border emby-button plist-row" + (props.playList.enabled ? "" : " plist-row-disabled");
-    const sub = props.playList.sourceType + (props.playList.sourceType === "Media Items" ? "" : " (" + props.playList.source.name + ")");
+    const sourceName = props.playList.source && props.playList.source.name ? props.playList.source.name : "None";
+    const sub = props.playList.sourceType + (props.playList.sourceType === "Media Items" ? "" : " (" + sourceName + ")");
 
-    const notes = !props.playList.notes || props.playList.notes === '' ? '' : <div dangerouslySetInnerHTML={{ __html: props.playList.notes }} />
+    const notes = !props.playList.notes || props.playList.notes === ''
+        ? ''
+        : <div style={{ whiteSpace: 'pre-wrap' }}>{props.playList.notes}</div>;
 
     return (
         <div className={mainStyle} data-ripple="false"

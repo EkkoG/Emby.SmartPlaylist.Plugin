@@ -30,7 +30,7 @@ export const Export: React.FC<ExportProps> = props => {
             </div>
             <ul>
                 {props.playlists.map(x =>
-                    <li>
+                    <li key={x.id}>
                         <Toggle
                             id={x.id}
                             checked={ids.includes(x.id)}

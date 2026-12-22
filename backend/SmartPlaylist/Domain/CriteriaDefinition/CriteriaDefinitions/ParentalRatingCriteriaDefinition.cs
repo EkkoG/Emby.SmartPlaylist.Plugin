@@ -11,7 +11,7 @@ namespace SmartPlaylist.Domain.CriteriaDefinition.CriteriaDefinitions
     {
         public override string Name => "Parental Rating";
         public override CriteriaDefinitionType Type => new ListValueDefinitionType(Getter.OfficialRatings.First());
-        public override Value[] Values { get; } = Getter.OfficialRatings;
+        public override Value[] Values => Getter.OfficialRatings;
         public override Value GetValue(UserItem item)
         {
             var rating = item.Item.OfficialRating;

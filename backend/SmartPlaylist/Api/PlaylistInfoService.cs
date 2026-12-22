@@ -1,34 +1,63 @@
 using System;
+using System.Linq;
 using System.Threading.Tasks;
+using MediaBrowser.Common.Extensions;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Net;
 using MediaBrowser.Model.Services;
 using SmartPlaylist.Contracts;
 using SmartPlaylist.Handlers.Commands;
-using System.Linq;
-using System.Threading;
 using SmartPlaylist.Services.SmartPlaylist;
 
 namespace SmartPlaylist.Api
 {
-    public class PlaylistInfoService : IService
+    [Authenticated]
+    public class PlaylistInfoService : IService, IRequiresRequest
     {
+        private readonly ISessionContext _sessionContext;
+
+        public PlaylistInfoService(ISessionContext sessionContext)
+        {
+            _sessionContext = sessionContext;
+        }
+
+        public IRequest Request { get; set; }
+
         public async Task<object> Get(GetPlaylistItems request)
         {
-            var persistedPlaylist = await Plugin.Instance.SmartPlaylistStore.GetSmartPlaylistAsync(Guid.Parse(request.Id));
-            if (persistedPlaylist != null)
-                return getInfo(persistedPlaylist);
+            if (request == null || !Guid.TryParse(request.Id, out var playlistId))
+            {
+                throw new ArgumentException("Invalid smart playlist identifier.");
+            }
 
-            return "{}";
+            var persistedPlaylist = await Plugin.Instance.SmartPlaylistStore
+                .GetSmartPlaylistAsync(playlistId)
+                .ConfigureAwait(false);
+
+            if (persistedPlaylist == null)
+            {
+                return "{}";
+            }
+
+            EnsureCanAccess(persistedPlaylist);
+            return GetInfo(persistedPlaylist);
         }
 
         public ResponseDto<HierarchyStringDto> Post(ExplainPlaylistRules request)
         {
             try
             {
-                if (!SmartPlaylistValidator.ValidateCriteriaEmpty(request))
+                if (request == null || !SmartPlaylistValidator.ValidateCriteriaEmpty(request))
                     throw new Exception("Criteria missing a value.");
-                Domain.SmartPlaylist smartPlaylist = new Domain.SmartPlaylist(request);
 
-                return ResponseDto<HierarchyStringDto>.CreateSuccess(smartPlaylist.ExplainRules());
+                var currentUser = _sessionContext.GetUser(Request);
+                if (currentUser != null)
+                {
+                    request.UserId = currentUser.Id;
+                }
+
+                Domain.SmartPlaylist smartPlaylist = new Domain.SmartPlaylist(request);
+                return ResponseDto<HierarchyStringDto>.CreateSuccess(smartPlaylist.ExplainRules(UserDto.ForUser(currentUser)));
             }
             catch (Exception ex)
             {
@@ -36,7 +65,7 @@ namespace SmartPlaylist.Api
             }
         }
 
-        private SmartPlaylistInfoDto getInfo(SmartPlaylistDto dto)
+        private SmartPlaylistInfoDto GetInfo(SmartPlaylistDto dto)
         {
             SmartPlaylistInfoDto smartPlaylistInfo = SmartPlaylistInfoDto.FromSmartPlaylist(dto);
             var folder = Plugin.Instance.FolderRepository.GetUserPlaylistOrCollectionFolder(new Domain.SmartPlaylist(dto));
@@ -46,19 +75,36 @@ namespace SmartPlaylist.Api
 
         public async Task<object> Post(ExecutePlaylist request)
         {
-            new Thread(new ThreadStart(async () =>
+            if (request == null || !Guid.TryParse(request.Id, out var playlistId))
             {
-                await Plugin.Instance.SmartPlaylistCommandHandler.HandleAsync(new UpdateSmartPlaylistCommand(Guid.Parse(request.Id), ExecutionModes.Manual));
-            })).Start();
-
-            var smartPlaylist = await Plugin.Instance.SmartPlaylistStore.GetSmartPlaylistAsync(Guid.Parse(request.Id));
-            if (smartPlaylist != null)
-            {
-
-                return getInfo(smartPlaylist);
+                throw new ArgumentException("Invalid smart playlist identifier.");
             }
 
-            return "{}";
+            var smartPlaylist = await Plugin.Instance.SmartPlaylistStore
+                .GetSmartPlaylistAsync(playlistId)
+                .ConfigureAwait(false);
+
+            if (smartPlaylist == null)
+            {
+                throw new ResourceNotFoundException("Smart playlist not found.");
+            }
+
+            EnsureCanAccess(smartPlaylist);
+
+            // Publish through MessageBus instead of an unguarded async void thread so exceptions
+            // cannot crash the Emby process and updates remain serialized.
+            Plugin.Instance.MessageBus.Publish(new UpdateSmartPlaylistCommand(playlistId, ExecutionModes.Manual));
+
+            return GetInfo(smartPlaylist);
+        }
+
+        private void EnsureCanAccess(SmartPlaylistDto playlist)
+        {
+            var currentUser = _sessionContext.GetUser(Request);
+            if (currentUser != null && !(currentUser.Policy?.IsAdministrator ?? false) && playlist.UserId != currentUser.Id)
+            {
+                throw new SecurityException("Access denied to another user's smart playlist.");
+            }
         }
     }
 }

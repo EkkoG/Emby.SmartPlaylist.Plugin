@@ -10,9 +10,13 @@ namespace SmartPlaylist.Domain.CriteriaDefinition.CriteriaDefinitions
 
         public override Value GetValue(UserItem item)
         {
-            if (item.Item is Audio audio)
+            if (item?.Item is Audio audio)
             {
-                if (!string.IsNullOrEmpty(audio.Album)) return base.GetValue(new UserItem(item.User, item.Item, item.SmartPlaylist));
+                var album = audio.FindParent<MusicAlbum>();
+                if (album != null)
+                {
+                    return base.GetValue(new UserItem(item.User, album, item.SmartPlaylist));
+                }
             }
 
             return Value.None;

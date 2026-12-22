@@ -38,7 +38,7 @@ export const PlaylistDetail: React.FC<PlaylistDetailProps> = props => {
                 { label: 'Last Run Duration: ', text: playlist.lastDurationStr ? playlist.lastDurationStr : 'N/A', visible: true },
                 { label: "Synced Count: ", text: playlist.syncCount ? playlist.syncCount.toString() : '0', visible: true },
                 { label: 'New Item Sort: ', text: playlist.newItemOrder.hasSort ? playlist.newItemOrder.orderBy : 'N/A', visible: true },
-                { label: 'Source: ', text: playlist.sourceType + (playlist.sourceType === "Media Items" ? "" : " (" + playlist.source.name + ")"), visible: true }
+                { label: 'Source: ', text: playlist.sourceType + (playlist.sourceType === "Media Items" ? "" : " (" + ((playlist.source && playlist.source.name) || "None") + ")"), visible: true }
 
             ]} />
             <InfoRow InfoItems={[

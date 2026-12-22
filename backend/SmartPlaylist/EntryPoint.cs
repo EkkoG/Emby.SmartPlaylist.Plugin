@@ -28,7 +28,6 @@ namespace SmartPlaylist
             _updatedItemsQueue = new AutoDequeueQueue<BaseItem>(OnDequeue, Const.UpdatedItemsQueueConfig);
         }
 
-
         public void Run()
         {
             _userDataManager.UserDataSaved += _userDataManager_UserDataSaved;
@@ -46,38 +45,45 @@ namespace SmartPlaylist
 
         private void OnDequeue(IEnumerable<BaseItem> items)
         {
-            items = items.Distinct(new BaseItemEqualByInternalId());
-            _messageBus.Publish(new UpdateAllSmartPlaylistsCommand(items.ToArray()));
+            var distinctItems = items?.Where(x => x != null).Distinct(new BaseItemEqualByInternalId()).ToArray();
+            if (distinctItems == null || distinctItems.Length == 0)
+            {
+                return;
+            }
+            _messageBus.Publish(new UpdateAllSmartPlaylistsCommand(distinctItems));
         }
 
         private void libraryManager_ItemAdded(object sender, ItemChangeEventArgs e)
         {
-            if (Const.ListenForChangeItemTypes.Contains(e.Item.GetType()) &&
+            if (e?.Item != null && Const.ListenForChangeItemTypes.Contains(e.Item.GetType()) &&
                 !_updatedItemsQueue.Items.Any(x => x.InternalId == e.Item.InternalId))
                 _updatedItemsQueue.Enqueue(e.Item);
         }
 
-
         private void libraryManager_ItemUpdated(object sender, ItemChangeEventArgs e)
         {
-            if (Const.ListenForChangeItemTypes.Contains(e.Item.GetType()) &&
+            if (e?.Item != null && Const.ListenForChangeItemTypes.Contains(e.Item.GetType()) &&
                 !_updatedItemsQueue.Items.Any(x => x.InternalId == e.Item.InternalId))
                 _updatedItemsQueue.Enqueue(e.Item);
         }
 
         private void _userDataManager_UserDataSaved(object sender, UserDataSaveEventArgs e)
         {
+            if (e?.Item == null)
+            {
+                return;
+            }
+
             if (e.SaveReason == UserDataSaveReason.PlaybackFinished ||
                 e.SaveReason == UserDataSaveReason.UpdateUserRating || e.SaveReason == UserDataSaveReason.TogglePlayed)
+            {
                 if (Const.ListenForChangeItemTypes.Contains(e.Item.GetType()))
                 {
-                    e.Item.IsFavorite = e.UserData.IsFavorite;
-                    e.Item.PlayCount = e.UserData.PlayCount;
-                    e.Item.LastPlayedDate = e.UserData.LastPlayedDate;
-                    e.Item.Played = e.UserData.Played;
-                    e.Item.CustomRating = e.UserData.Rating?.ToString() ?? "None";
+                    // Do not mutate shared BaseItem properties (CustomRating/IsFavorite/PlayCount);
+                    // criteria evaluation reads per-user state from UserDataManager directly.
                     _updatedItemsQueue.Enqueue(e.Item);
                 }
+            }
         }
     }
 }

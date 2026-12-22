@@ -9,10 +9,21 @@ namespace SmartPlaylist.Infrastructure
         public static IDictionary<string, string> BuildDict(params object[] @params)
         {
             IDictionary<string, string> paramsDict = new Dictionary<string, string>();
+            if (@params == null)
+            {
+                return paramsDict;
+            }
+
             foreach (var param in @params)
             {
+                if (param == null)
+                {
+                    continue;
+                }
+
                 var newParamsDict = GetPropertiesInOrder(param)
-                    .ToDictionary(x => x.Name, y => y.GetValue(param).ToString());
+                    .Where(x => x != null)
+                    .ToDictionary(x => x.Name, y => y.GetValue(param)?.ToString() ?? string.Empty);
 
                 paramsDict = paramsDict.Concat(newParamsDict)
                     .ToLookup(pair => pair.Key, pair => pair.Value)

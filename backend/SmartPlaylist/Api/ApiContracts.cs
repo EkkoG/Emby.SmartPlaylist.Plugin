@@ -1,66 +1,71 @@
 ﻿using System;
-using System.Threading.Tasks;
+using MediaBrowser.Controller.Net;
 using MediaBrowser.Model.Services;
 using SmartPlaylist.Contracts;
-using SmartPlaylist.Domain;
-using SmartPlaylist.Domain.CriteriaDefinition;
-using System.Linq;
-using SmartPlaylist.Handlers.Commands;
 
 namespace SmartPlaylist.Api
 {
-    [Route("/smartplaylist", "POST", Summary = "")]
+    [Authenticated]
+    [Route("/smartplaylist", "POST", Summary = "Save a smart playlist or collection")]
     public class SaveSmartPlaylist : SmartPlaylistDto, IReturn<ResponseDto<SmartPlaylistDto>>
     { }
 
-    [Route("/smartplaylist/sort", "POST", Summary = "")]
+    [Authenticated]
+    [Route("/smartplaylist/sort", "POST", Summary = "Save smart playlist sort configuration")]
     public class SaveSortJobPlaylist : SmartPlaylistDto, IReturn<ResponseDto<SmartPlaylistDto>>
     { }
 
-    [Route("/smartplaylist/log/{Id}", "GET", Summary = "")]
+    [Authenticated]
+    [Route("/smartplaylist/log/{Id}", "GET", Summary = "Download a smart playlist execution log")]
     public class LogFileRequest : IReturn
     {
         public string Id { get; set; }
-
     }
 
-    [Route("/smartplaylist/{Id}/{Keep}", "DELETE", Summary = "")]
+    [Authenticated]
+    [Route("/smartplaylist/{Id}/{Keep}", "DELETE", Summary = "Delete a smart playlist or collection")]
     public class DeleteSmartPlaylist : IReturnVoid
     {
         public string Id { get; set; }
         public bool Keep { get; set; }
     }
 
-    [Route("/smartplaylist/appData", "GET", Summary = "")]
+    [Authenticated]
+    [Route("/smartplaylist/appData", "GET", Summary = "Get Smart Playlist application data for the current user")]
     public class GetAppData : IReturn<AppDataResponse>
     { }
 
-    [Route("/smartplaylist/info/{Id}", "GET", Summary = "")]
+    [Authenticated]
+    [Route("/smartplaylist/info/{Id}", "GET", Summary = "Get smart playlist metadata and items")]
     public class GetPlaylistItems : IReturn<SmartPlaylistInfoDto>
     {
         public string Id { get; set; }
     }
 
-    [Route("/smartplaylist/info/{Id}", "POST", Summary = "")]
+    [Authenticated]
+    [Route("/smartplaylist/info/{Id}", "POST", Summary = "Queue manual execution for a smart playlist")]
     public class ExecutePlaylist : IReturn<SmartPlaylistInfoDto>
     {
         public string Id { get; set; }
     }
 
-    [Route("/smartplaylist/export/{payload}", "GET", Summary = "")]
+    [Authenticated]
+    [Route("/smartplaylist/export/{payload}", "GET", Summary = "Export selected smart playlists as a zip archive")]
     public class ExportPlaylists : IReturn
     {
         public string payload { get; set; }
     }
 
-    [Route("/smartplaylist/import", "POST", Summary = "")]
+    [Authenticated]
+    [Route("/smartplaylist/import", "POST", Summary = "Import smart playlists from a zip archive")]
     public class Import : IReturn<ResponseDto<string>>
     {
         public string type { get; set; }
         public string UploadFile { get; set; }
     }
 
-    [Route("/smartplaylist/explain_rules", "POST", Summary = "")]
+    [Authenticated]
+    [Route("/smartplaylist/explain_rules", "POST", Summary = "Explain smart playlist rules as a hierarchy")]
     public class ExplainPlaylistRules : SmartPlaylistDto, IReturn<ResponseDto<HierarchyStringDto>>
     { }
 }

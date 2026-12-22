@@ -12,8 +12,8 @@ namespace SmartPlaylist.Api
 
         public string[] LimitOrdersBy => DefinedOrders.AllNames;
 
-        public SourceDto[] Sources => SourceDto.All;
+        public SourceDto[] Sources { get; set; } = SourceDto.All;
 
-        public UserDto[] Users => UserDto.All;
+        public UserDto[] Users { get; set; } = UserDto.All;
     }
 }

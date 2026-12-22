@@ -1,7 +1,6 @@
 using System;
-using MediaBrowser.Controller.Entities;
-using MediaBrowser.Controller.Playlists;
 using System.Linq;
+using MediaBrowser.Controller.Entities;
 
 namespace SmartPlaylist.Contracts
 {
@@ -12,22 +11,31 @@ namespace SmartPlaylist.Contracts
         public string Id { get; set; }
         public string Name { get; set; }
 
-        public static SourceDto[] All
+        public static SourceDto[] All => ForUser(null);
+
+        public static SourceDto[] ForUser(User user)
         {
-            get
+            var repo = Plugin.Instance?.FolderRepository;
+            if (repo == null)
             {
-                return Plugin.Instance.FolderRepository.GetAllPlaylists().Select(x => new SourceDto()
-                {
-                    Type = "Playlist",
-                    Id = x.Id.ToString(),
-                    Name = x.Name
-                }).Concat(Plugin.Instance.FolderRepository.GetAllCollections().Select(x => new SourceDto()
-                {
-                    Type = "Collection",
-                    Id = x.Id.ToString(),
-                    Name = x.Name
-                })).OrderBy(x => x.Name).ToArray();
+                return Array.Empty<SourceDto>();
             }
+
+            var playlists = repo.GetAllPlaylists(user).Select(x => new SourceDto
+            {
+                Type = "Playlist",
+                Id = x.Id.ToString(),
+                Name = x.Name
+            });
+
+            var collections = repo.GetAllCollections(user).Select(x => new SourceDto
+            {
+                Type = "Collection",
+                Id = x.Id.ToString(),
+                Name = x.Name
+            });
+
+            return playlists.Concat(collections).OrderBy(x => x.Name).ToArray();
         }
     }
 }

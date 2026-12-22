@@ -7,10 +7,10 @@ namespace SmartPlaylist.Parsers.JsonValueParsers
     public class ListValueParser : JsonValueParser
     {
         public static Regex ParseRegEx =
-            new Regex("{numValue:(.*),kind:listValue,value:(.*)}", RegexOptions.IgnoreCase);
+            new Regex(@"^\{numValue:(.*),kind:listValue,value:(.*)\}$", RegexOptions.IgnoreCase | RegexOptions.Singleline);
 
         public static Regex ParseRegExWithoutNumValue =
-            new Regex("{kind:listValue,value:(.*)}", RegexOptions.IgnoreCase);
+            new Regex(@"^\{kind:listValue,value:(.*)\}$", RegexOptions.IgnoreCase | RegexOptions.Singleline);
 
         public override bool TryParse(string value, out Value val)
         {
@@ -27,7 +27,7 @@ namespace SmartPlaylist.Parsers.JsonValueParsers
             var match = ParseRegExWithoutNumValue.Match(value);
             if (match.Success && match.Groups[1].Value is string strValue)
             {
-                val = new ListValue(strValue);
+                val = new ListValue(UnquoteJsv(strValue));
                 return true;
             }
 
@@ -41,7 +41,7 @@ namespace SmartPlaylist.Parsers.JsonValueParsers
             if (match.Success && match.Groups[2].Value is string strValue && float.TryParse(match.Groups[1].Value,
                     NumberStyles.Any, CultureInfo.InvariantCulture, out var numValue))
             {
-                val = new ListValue(strValue, numValue);
+                val = new ListValue(UnquoteJsv(strValue), numValue);
                 return true;
             }
 

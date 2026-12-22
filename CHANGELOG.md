@@ -1,4 +1,37 @@
 # ChangeLog
+## Version 2.6.1.0
+  ## Security
+  - Require `[Authenticated]` on all plugin HTTP routes and enforce per-user ownership and collection privileges.
+  - Prevent Zip Slip and Zip Bomb attacks in playlist import and block path traversal in log download.
+  - Prevent arbitrary media deletion in `FolderRepository.Remove` by verifying folder type before deletion.
+  - Remove `dangerouslySetInnerHTML` and sanitize stored `Notes` to prevent stored XSS.
+  - Isolate `Sources`, `Users`, and user-scoped criteria across Emby users.
+  - Replace the unguarded `async void` thread in manual execution with `MessageBus` dispatch.
+  ## Bug
+  - Fix `Resolution Height` and `Resolution Width` filtering across all five number operators.
+  - Use atomic writes and `FileShare.ReadWrite` in `SmartPlaylistStore` so transient I/O errors do not move valid rules to `.failed`.
+  - Fix `AutoDequeueQueue` semaphore self-deadlock and dropped items at `MaxItemsLimit`.
+  - Fix `Shuffle` + `MonitorMode` redraw starvation and add cycle detection for `Smart Playlist (Execute)` chains.
+  - Prevent `CleanupOldCriteriaDecorator` and `Getter` from clearing saved library-derived rules during initialization.
+  - Fix `SortJob.AvailableToSort()` when `NextUpdate` is null and make `Plugin.GlobalCache` and `IOrder` thread-safe and user-scoped.
+  - Fix frontend Notes editing without jQuery, local calendar date display in `DateInput`, `SortJobEditor` deletion, empty `SourceType` selection, cached view refresh, and global CSS scoping.
+  ## Build & Test
+  - Commit `frontend/yarn.lock` and enforce `--frozen-lockfile` and AMD manifest payload verification in CI.
+  - Add security, concurrency, parser, and operator regression unit tests and harden the 28-case E2E suite.
+
+## Version 2.6.0.1
+  ## Bug
+  - Export the plugin web controller as an AMD module that preserves Emby 4.9/4.10/4.11 `BaseView` mixin lifecycle (fixes `Cannot read properties of undefined (reading 'prototype')`).
+  - Fix double negation in `IsNotStringOperator.CompareArrayToString` for multi-value string fields (`Genre`, `Tag`, `Studio`, `Director`).
+  - Fix malformed `<<div` markup in the configuration page HTML.
+  - Expand the E2E suite to 28 full-library exact-set oracle cases across Emby 4.8, 4.9, 4.10, and 4.11 beta.
+
+## Version 2.6.0.0
+  ## Feature & Compatibility
+  - Add Emby 4.8, 4.9, and 4.10 compatibility for collections, playlists, and stream/codec library queries.
+  - Fix calendar-date rules (`DateValue`, `DateRange`, `LastPeriod`), `CollectionMode` roll-up, stale `CollectionMode` on playlists, and `MemCache` synchronization.
+  - Add GitHub Actions CI release workflow, C# unit test suite, and multi-version E2E test suite.
+
 ## Version 2.5.1.4850
   ## Bug
   - Fixed bug with clearing playlist.

@@ -1,6 +1,7 @@
 pack
 node_modules/
 *.lock
+!frontend/yarn.lock
 .vscode/
 __pycache__/
 *.pyc

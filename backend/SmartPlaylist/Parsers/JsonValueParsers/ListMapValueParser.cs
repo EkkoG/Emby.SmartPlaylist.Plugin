@@ -1,5 +1,4 @@
-﻿using System.Globalization;
-using System.Text.RegularExpressions;
+﻿using System.Text.RegularExpressions;
 using SmartPlaylist.Domain.Values;
 
 namespace SmartPlaylist.Parsers.JsonValueParsers
@@ -7,7 +6,7 @@ namespace SmartPlaylist.Parsers.JsonValueParsers
     public class ListMapValueParser : JsonValueParser
     {
         public static Regex ParseRegEx =
-            new Regex("{map:(.*),value:(.*),kind:listMapValue}", RegexOptions.IgnoreCase);
+            new Regex(@"^\{map:(.*),value:(.*),kind:listMapValue\}$", RegexOptions.IgnoreCase | RegexOptions.Singleline);
 
         public override bool TryParse(string value, out Value val)
         {
@@ -15,7 +14,7 @@ namespace SmartPlaylist.Parsers.JsonValueParsers
             var match = ParseRegEx.Match(value);
             if (match.Success && match.Groups[2].Value is string strValue && match.Groups[1].Value is string strMap)
             {
-                val = new ListMapValue(strValue, strMap);
+                val = new ListMapValue(UnquoteJsv(strValue), UnquoteJsv(strMap));
                 return true;
             }
 

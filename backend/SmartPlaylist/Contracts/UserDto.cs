@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using MediaBrowser.Controller.Entities;
 
 namespace SmartPlaylist.Contracts
 {
@@ -9,17 +10,34 @@ namespace SmartPlaylist.Contracts
         public string Id { get; set; }
         public string Name { get; set; }
 
-        public static UserDto[] All
+        public static UserDto[] All => ForUser(null);
+
+        public static UserDto[] ForUser(User currentUser)
         {
-            get
+            if (currentUser != null && !(currentUser.Policy?.IsAdministrator ?? false))
             {
-                return Plugin.Instance.UserManager.GetUsers(new MediaBrowser.Model.Querying.UserQuery()).Items
-                    .Select(x => new UserDto()
+                return new[]
+                {
+                    new UserDto
                     {
-                        Id = x.Id.ToString(),
-                        Name = x.Name
-                    }).ToArray();
+                        Id = currentUser.Id.ToString(),
+                        Name = currentUser.Name
+                    }
+                };
             }
+
+            var userManager = Plugin.Instance?.UserManager;
+            if (userManager == null)
+            {
+                return Array.Empty<UserDto>();
+            }
+
+            return userManager.GetUsers(new MediaBrowser.Model.Querying.UserQuery()).Items
+                .Select(x => new UserDto
+                {
+                    Id = x.Id.ToString(),
+                    Name = x.Name
+                }).ToArray();
         }
     }
 }

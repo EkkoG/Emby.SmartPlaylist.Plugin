@@ -5,6 +5,10 @@ export const useInput = (
 ): React.InputHTMLAttributes<HTMLInputElement> => {
     const [value, setValue] = React.useState(initialValue);
 
+    React.useEffect(() => {
+        setValue(initialValue);
+    }, [initialValue]);
+
     return {
         value: value,
         onChange: event => {

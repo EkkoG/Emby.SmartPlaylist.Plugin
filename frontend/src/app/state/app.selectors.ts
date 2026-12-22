@@ -72,10 +72,11 @@ export const createAppSelectors = (state: AppState): AppSelectors => {
         },
         getSourcesFor: (type: SourceType): Source[] => {
             if (type === SourceTypes[3]) {
+                const editedId = state.editedPlaylist ? state.editedPlaylist.id : null;
                 return state.playlists.names.map(name => state.playlists.byId[name])
-                    .filter(p => p.enabled && p.updateType !== UpdateTypes[0])
+                    .filter(p => p && p.enabled && p.updateType !== UpdateTypes[0] && p.id !== editedId)
                     .map(p => {
-                        return { id: p.id, name: p.name, type: SourceTypes[3] } as Source
+                        return { id: p.id, name: p.name, type: SourceTypes[3] } as Source;
                     }).sort((a, b) => a.name.localeCompare(b.name));
             }
             else

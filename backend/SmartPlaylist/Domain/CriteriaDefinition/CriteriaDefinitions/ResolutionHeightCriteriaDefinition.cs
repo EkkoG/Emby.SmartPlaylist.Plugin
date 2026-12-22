@@ -1,9 +1,8 @@
-using System.Diagnostics;
+using System.Linq;
 using MediaBrowser.Controller.Entities;
-using MediaBrowser.Controller.Entities.TV;
+using MediaBrowser.Model.Entities;
 using SmartPlaylist.Domain.Rule;
 using SmartPlaylist.Domain.Values;
-using System.Linq;
 
 namespace SmartPlaylist.Domain.CriteriaDefinition.CriteriaDefinitions
 {
@@ -15,10 +14,23 @@ namespace SmartPlaylist.Domain.CriteriaDefinition.CriteriaDefinitions
 
         public override Value GetValue(UserItem item)
         {
-            var video = item.Item.GetMediaStreams().Where(x => x.Type == MediaBrowser.Model.Entities.MediaStreamType.Video);
-            if (video.Any())
-                return ArrayValue<NumberValue>.Create(video.Select(x => x.Height.Value).Distinct().Select(x => NumberValue.Create(x)).ToArray());
-            else if (item.Item is Video videoItem)
+            var streams = item.Item.GetMediaStreams();
+            if (streams != null)
+            {
+                var heights = streams
+                    .Where(x => x != null && x.Type == MediaStreamType.Video && x.Height.HasValue && x.Height.Value > 0)
+                    .Select(x => x.Height.Value)
+                    .Distinct()
+                    .Select(x => NumberValue.Create(x))
+                    .ToArray();
+
+                if (heights.Length > 0)
+                {
+                    return ArrayValue<NumberValue>.Create(heights);
+                }
+            }
+
+            if (item.Item is Video videoItem && videoItem.Height > 0)
                 return NumberValue.Create(videoItem.Height);
 
             return Value.None;

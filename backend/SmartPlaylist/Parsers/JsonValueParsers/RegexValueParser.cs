@@ -5,7 +5,7 @@ namespace SmartPlaylist.Parsers.JsonValueParsers
 {
     public class RegexValueParser : JsonValueParser
     {
-        public static Regex ParseRegEx = new Regex("{caseSensitive:(.*),kind:regex,value:(.*)}", RegexOptions.IgnoreCase);
+        public static Regex ParseRegEx = new Regex(@"^\{caseSensitive:(.*),kind:regex,value:(.*)\}$", RegexOptions.IgnoreCase | RegexOptions.Singleline);
 
         public override bool TryParse(string value, out Value val)
         {
@@ -15,7 +15,7 @@ namespace SmartPlaylist.Parsers.JsonValueParsers
             {
                 bool cs = false;
                 bool.TryParse(match.Groups[1].Value, out cs);
-                val = RegexValue.Create(match.Groups[2].Value, cs);
+                val = RegexValue.Create(UnquoteJsv(match.Groups[2].Value), cs);
                 return true;
             }
 

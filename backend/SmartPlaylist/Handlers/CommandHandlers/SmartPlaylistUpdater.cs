@@ -117,10 +117,14 @@ namespace SmartPlaylist.Handlers.CommandHandlers
 
                     smartPlaylist.InternalId = update.internalId;
                 }
+                if (smartPlaylist.ForceCreate || smartPlaylist.OriginalSmartType != smartPlaylist.SmartType)
+                {
+                    smartPlaylist.CompleteSmartTypeMigration();
+                }
                 smartPlaylist.LastSync = DateTime.Now;
                 smartPlaylist.SyncCount++;
 
-                if (smartPlaylist.IsShuffleUpdateType || smartPlaylist.IsScheduledType)
+                if ((smartPlaylist.IsShuffleUpdateType && !isShuffleMonitorNotDue) || smartPlaylist.IsScheduledType)
                     smartPlaylist.UpdateLastShuffleTime();
             }
             catch (Exception ex)

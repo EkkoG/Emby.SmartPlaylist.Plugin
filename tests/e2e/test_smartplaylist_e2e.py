@@ -17,7 +17,9 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -781,6 +783,9 @@ class SmartPlaylistE2ERunner:
     # --- Teardown ---
 
     def cleanup(self) -> None:
+        if getattr(self, "_cleanup_done", False):
+            return
+        self._cleanup_done = True
         # 1. Capture live InternalIds first, then disable all temporary SmartPlaylists
         #    in store/cache so future Live or SortJob triggers cannot resurrect items.
         for sp_id, dto in list(self.created_sp_dtos.items()):
@@ -845,7 +850,7 @@ class SmartPlaylistE2ERunner:
                 except Exception as exc:
                     self.cleanup_warnings.append(f"delete api {sp_id}: {exc}")
 
-        # 4. Sweep any remaining __e2e_sp_ BoxSets or Playlists and delete via Emby API.
+        # 4. Sweep any remaining BoxSets or Playlists created by THIS run_tag and delete via Emby API.
         if self.fx:
             for item_type in ("BoxSet", "Playlist"):
                 try:
@@ -853,7 +858,8 @@ class SmartPlaylistE2ERunner:
                         f"/emby/Users/{self.fx.user_id_nodash}/Items?IncludeItemTypes={item_type}&Recursive=true"
                     )
                     for it in res.get("Items", []):
-                        if str(it.get("Name", "")).startswith(PREFIX):
+                        name = str(it.get("Name", ""))
+                        if name.startswith(PREFIX) and self.run_tag in name:
                             self.created_emby_item_ids.add(str(it["Id"]))
                 except Exception:
                     pass
@@ -952,8 +958,11 @@ class SmartPlaylistE2ERunner:
                 assert js_bytes.lstrip().startswith(b"define("), (
                     "Embedded JS must export an AMD module (define(...)) for Emby 4.9/4.10/4.11 viewmanager.js"
                 )
-                for marker in (b"__smartPlaylistRoots", b"viewshow", b"destroy"):
+                for marker in (b"__smartPlaylistRoots", b"viewshow", b"viewhide", b"viewdestroy", b"destroy"):
                     assert marker in js_bytes, f"Embedded JS missing controller symbol {marker!r}"
+                assert b".prototype.onResume" not in js_bytes and b".prototype.onPause" not in js_bytes, (
+                    "Embedded JS must not define prototype.onResume/onPause so Emby 4.9+ mixes in BaseView"
+                )
                 html_st, html_bytes = self.client.request(f"/web/configurationpage?name=smartplaylist.{ver}.html")
                 assert html_st == 200 and f"smartplaylist.{ver}.js".encode("utf-8") in html_bytes, (
                     "Embedded HTML missing matching data-controller JS reference"
@@ -962,6 +971,31 @@ class SmartPlaylistE2ERunner:
                 return f"Emby {self.report.emby_version}, plugin {ver}, AMD js={len(js_bytes)}B"
 
             self.run_case("01_plugin_and_embedded_ui", t01)
+
+            # Test 01b: Unauthenticated API security guard (all routes must return HTTP 401 and keep Emby healthy)
+            def t01b():
+                probes = [
+                    ("POST", "/emby/smartplaylist/info/not-a-guid"),
+                    ("GET", "/emby/smartplaylist/info/00000000-0000-0000-0000-000000000000"),
+                    ("POST", "/emby/smartplaylist/sort"),
+                    ("GET", "/emby/smartplaylist/export/YWJj"),
+                    ("GET", "/emby/smartplaylist/log/..%2Ftest"),
+                ]
+                for method, path in probes:
+                    url = f"{self.client.base_url}{path}"
+                    data = b"{}" if method == "POST" else None
+                    headers = {"Content-Type": "application/json"} if method == "POST" else {}
+                    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+                    try:
+                        self.client._opener.open(req, timeout=10)
+                        raise AssertionError(f"Unauthenticated {method} {path} unexpectedly succeeded")
+                    except urllib.error.HTTPError as exc:
+                        assert exc.code == 401, f"Unauthenticated {method} {path} returned HTTP {exc.code}, expected 401"
+                st, _ = self.client.request("/emby/System/Info", timeout=10)
+                assert st == 200, "Emby unhealthy after unauthenticated probes"
+                return f"{len(probes)}/5 unauthenticated probes rejected with HTTP 401"
+
+            self.run_case("01b_unauthenticated_api_security_guard", t01b)
 
             self.fx = discover_fixtures(self.client, self.preferred_user_id)
             fx = self.fx
@@ -1387,9 +1421,36 @@ class SmartPlaylistE2ERunner:
                 )
                 assert_exact_ids("Name regex no match", {str(c["Id"]) for c in ch_rx_no}, {str(fx.movie2["Id"])})
 
+                # Does not contain (scoped to {movie1, movie2})
+                _, _, ch_dnc = self.create_and_run_manual(
+                    "str_dnc",
+                    compile_rules_tree(
+                        make_group(
+                            "All",
+                            [
+                                make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                make_group(
+                                    "Any",
+                                    [
+                                        make_rule("Movie Name", "is", "string", val_string(m1_name)),
+                                        make_rule("Movie Name", "is", "string", val_string(fx.movie2["Name"])),
+                                    ],
+                                ),
+                                make_rule("Name", "does not contain", "string", val_string(m1_name)),
+                            ],
+                        )
+                    ),
+                )
+                exp_dnc = {
+                    str(m["Id"])
+                    for m in (fx.movie1, fx.movie2)
+                    if m1_name.lower() not in str(m.get("Name", "")).lower()
+                }
+                assert_exact_ids("Name does not contain", {str(c["Id"]) for c in ch_dnc}, exp_dnc)
+
                 return (
                     f"exact={len(exp_exact)}, startsWith={len(exp_sw)}, endsWith={len(exp_ew)}, "
-                    f"contains={len(exp_ct)}, regexMatch={len(exp_exact)}, regexNoMatch=1"
+                    f"contains={len(exp_ct)}, doesNotContain={len(exp_dnc)}, regexMatch={len(exp_exact)}, regexNoMatch=1"
                 )
 
             self.run_case("09_string_and_regex_operators_oracle", t09)
@@ -1804,6 +1865,9 @@ class SmartPlaylistE2ERunner:
                 )
                 r1 = self.execute_and_wait(sp_id)
                 assert len(r1.get("Items") or []) == len(fx.series1_episode_ids)
+                ch_before = self.get_children(r1["InternalId"], fields="RunTimeTicks")
+                rt_before = [-1 if c.get("RunTimeTicks") is None else int(c["RunTimeTicks"]) for c in ch_before]
+                assert rt_before == sorted(rt_before, reverse=True), f"Pre-SortJob Runtime desc not sorted: {rt_before}"
 
                 _, tasks = self.client.request("/emby/ScheduledTasks")
                 sort_task = next((t for t in tasks if t.get("Name") == "Sort all Smart Playlists"), None)
@@ -1825,6 +1889,8 @@ class SmartPlaylistE2ERunner:
                 assert_exact_ids("SortJob members", {str(c["Id"]) for c in ch_after}, fx.series1_episode_ids)
                 rt_after = [-1 if c.get("RunTimeTicks") is None else int(c["RunTimeTicks"]) for c in ch_after]
                 assert rt_after == sorted(rt_after), f"SortJob Runtime asc not sorted: {rt_after}"
+                if len(set(rt_after)) >= 2:
+                    assert rt_after != rt_before, "SortJob did not change order from Runtime desc to Runtime asc"
                 return f"SortJob status='{sj.get('Status')}', sorted items={len(ch_after)}"
 
             self.run_case("16_sort_job_execution", t16)
@@ -2284,9 +2350,35 @@ class SmartPlaylistE2ERunner:
                 )
                 assert_exact_ids(f"Path/Filename contains '{path_token}'", {str(c["Id"]) for c in ch_path}, exp_path)
 
+                # Resolution Height > 1000 (verifies NumberOperators support ArrayValue<NumberValue>)
+                exp_res = {
+                    str(m["Id"])
+                    for m in fx.all_movies
+                    if any(
+                        st.get("Type") == "Video" and (st.get("Height") or 0) > 1000
+                        for st in (m.get("MediaStreams") or [])
+                    )
+                }
+                res_detail = ""
+                if exp_res:
+                    _, _, ch_res = self.create_and_run_manual(
+                        "res_h_gt1000",
+                        compile_rules_tree(
+                            make_group(
+                                "All",
+                                [
+                                    make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                    make_rule("Resolution Height", "is greater than", "number", val_number(1000)),
+                                ],
+                            )
+                        ),
+                    )
+                    assert_exact_ids("Resolution Height > 1000", {str(c["Id"]) for c in ch_res}, exp_res)
+                    res_detail = f", resH>1000={len(exp_res)}"
+
                 return (
                     f"rating>{rating_thresh}={len(exp_rating)}, runtime[90..120]={len(exp_rt)}, "
-                    f"S{s_num}E{e_num}={len(exp_ep)}, path={len(exp_path)}"
+                    f"S{s_num}E{e_num}={len(exp_ep)}, path={len(exp_path)}{res_detail}"
                 )
 
             self.run_case("22_numeric_rating_runtime_season_episode_path_oracle", t22)
@@ -2580,8 +2672,9 @@ class SmartPlaylistE2ERunner:
                             f"/emby/Users/{self.fx.user_id_nodash}/Items?IncludeItemTypes={item_type}&Recursive=true"
                         )
                         for it in res.get("Items", []):
-                            if str(it.get("Name", "")).startswith(PREFIX):
-                                leftovers.append(f"{item_type}:{it['Name']}")
+                            name = str(it.get("Name", ""))
+                            if name.startswith(PREFIX) and self.run_tag in name:
+                                leftovers.append(f"{item_type}:{name}")
                     assert not leftovers, f"Leftover E2E items after cleanup: {leftovers}"
 
                 _, m1_now = self.client.request(f"/emby/Users/{self.fx.user_id_nodash}/Items/{self.fx.movie1['Id']}")
@@ -2629,10 +2722,13 @@ def load_api_key(args: argparse.Namespace) -> str:
     if args.api_key:
         return args.api_key
     if args.api_key_file:
-        text = Path(args.api_key_file).read_text(encoding="utf-8")
+        p = Path(args.api_key_file)
+        text = p.read_text(encoding="utf-8")
         m = re.search(r"^\s*(?:emby_)?api_key\s*:\s*['\"]?([^'\"\s#]+)", text, re.MULTILINE)
         if m:
             return m.group(1)
+        if p.suffix.lower() in (".yaml", ".yml") or "\n" in text.strip() or ":" in text:
+            raise SystemExit(f"Could not find api_key/emby_api_key entry in {p}")
         return text.strip()
     env_key = os.environ.get("EMBY_API_KEY", "").strip()
     if env_key:
@@ -2682,7 +2778,7 @@ def main() -> int:
     parser.add_argument("--user-token", default=os.environ.get("EMBY_USER_TOKEN"), help="Optional Emby user token for HTTP DELETE and appData")
     parser.add_argument("--user-id", default=None, help="Optional Emby UserId (defaults to first administrator)")
     parser.add_argument("--ssh-host", default=None, help="Optional SSH host for cleaning headless .json files")
-    parser.add_argument("--skip-live", action="store_true", help="Skip the 2-minute Live AutoDequeueQueue test")
+    parser.add_argument("--skip-live", action="store_true", help="Skip the Live AutoDequeueQueue test (up to 5.5 min)")
     parser.add_argument(
         "--verify-existing-boxset",
         action="append",
@@ -2695,6 +2791,20 @@ def main() -> int:
     api_key = load_api_key(args)
     specs = [parse_target(t, args.ssh_host) for t in args.target]
 
+    active_runners: list[SmartPlaylistE2ERunner] = []
+
+    def _handle_signal(signum: int, _frame: Any) -> None:
+        print(f"\nReceived signal {signum}; cleaning up temporary E2E artifacts...", file=sys.stderr)
+        for runner in list(active_runners):
+            try:
+                runner.cleanup()
+            except Exception:
+                pass
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
+
     def _run(spec: TargetSpec) -> TargetReport:
         runner = SmartPlaylistE2ERunner(
             spec=spec,
@@ -2704,6 +2814,7 @@ def main() -> int:
             skip_live=args.skip_live,
             verify_existing_boxsets=args.verify_existing_boxset,
         )
+        active_runners.append(runner)
         return runner.run_all()
 
     with ThreadPoolExecutor(max_workers=len(specs)) as pool:

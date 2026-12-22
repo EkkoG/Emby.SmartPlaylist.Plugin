@@ -5,7 +5,7 @@ namespace SmartPlaylist.Parsers.JsonValueParsers
 {
     public static class DefinedJsonValueParsers
     {
-        public static JsonValueParser[] All =>
+        public static readonly JsonValueParser[] All =
             typeof(JsonValueParser).Assembly.FindAndCreateDerivedTypes<JsonValueParser>().ToArray();
     }
 }

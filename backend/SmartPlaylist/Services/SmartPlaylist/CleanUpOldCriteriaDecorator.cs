@@ -67,10 +67,22 @@ namespace SmartPlaylist.Services.SmartPlaylist
             if (limitChanged || criteriaChanged) _decorated.Save(dto);
         }
 
+        private static readonly System.Collections.Generic.HashSet<string> DynamicLibraryListCriteria =
+            new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "Parental Rating",
+                "Genre (Listed)",
+                "Stream: Video Codec",
+                "Stream: Audio Codec",
+                "Stream: Audio Language",
+                "Stream: Subtitle Language"
+            };
+
         private static bool CleanupOldCriteria(SmartPlaylistDto dto)
         {
+            if (dto?.RulesTree == null) return false;
             var changed = false;
-            var rulesWithCriteria = dto.RulesTree.Where(x => x.Data?.Criteria != null).ToArray();
+            var rulesWithCriteria = dto.RulesTree.Where(x => x?.Data?.Criteria != null).ToArray();
             foreach (var rule in rulesWithCriteria)
             {
                 var criteria = rule.Data.Criteria;
@@ -81,7 +93,8 @@ namespace SmartPlaylist.Services.SmartPlaylist
 
                     changed = true;
                 }
-                else if (IsOldListOrMapValue(criteria.Value, criteriaDefinition.Values))
+                else if (!DynamicLibraryListCriteria.Contains(criteriaDefinition.Name)
+                    && IsOldListOrMapValue(criteria.Value, criteriaDefinition.Values))
                 {
                     criteria.Value = criteriaDefinition.Values.FirstOrDefault();
                     changed = true;
@@ -155,14 +168,19 @@ namespace SmartPlaylist.Services.SmartPlaylist
             return await _decorated.ExportAsync(smartPlaylistIds).ConfigureAwait(false);
         }
 
+        public async Task<string> ExportAsync(System.Collections.Generic.IEnumerable<(Guid UserId, string Id)> entries)
+        {
+            return await _decorated.ExportAsync(entries).ConfigureAwait(false);
+        }
+
         public void Delete(string path)
         {
             _decorated.Delete(path);
         }
 
-        public async Task<string> ImportAsync(byte[] fileData, Guid userId)
+        public async Task<string> ImportAsync(byte[] fileData, Guid userId, bool allowCollections = true)
         {
-            return await _decorated.ImportAsync(fileData, userId).ConfigureAwait(false);
+            return await _decorated.ImportAsync(fileData, userId, allowCollections).ConfigureAwait(false);
         }
     }
 }

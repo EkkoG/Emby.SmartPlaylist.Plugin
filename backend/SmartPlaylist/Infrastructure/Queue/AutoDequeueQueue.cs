@@ -1,9 +1,10 @@
 ﻿using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using SmartPlaylist.Extensions;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using SmartPlaylist.Extensions;
 
 namespace SmartPlaylist.Infrastructure.Queue
 {
@@ -11,14 +12,15 @@ namespace SmartPlaylist.Infrastructure.Queue
     {
         private readonly AutoDequeueQueueConfig _config;
         private readonly ConcurrentQueue<T> _items = new ConcurrentQueue<T>();
-        //private readonly object _lock = new object();
-        private SemaphoreSlim _semaphore = new SemaphoreSlim(1);
+        private readonly object _syncRoot = new object();
         private readonly Action<IEnumerable<T>> _onDequeue;
-        private readonly TimeSpan _period = TimeSpan.FromHours(1);
+        private readonly TimeSpan _period = Timeout.InfiniteTimeSpan;
         private Timer _absoluteTimer;
         private Timer _timer;
+        private bool _disposed;
 
         public ConcurrentQueue<T> Items => _items;
+
         public AutoDequeueQueue(Action<IEnumerable<T>> onDequeue, AutoDequeueQueueConfig config)
         {
             _onDequeue = onDequeue;
@@ -27,37 +29,42 @@ namespace SmartPlaylist.Infrastructure.Queue
 
         public void Dispose()
         {
-            StopTimer();
+            lock (_syncRoot)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+                _disposed = true;
+                StopTimerLocked();
+            }
         }
 
         public void Enqueue(T item)
         {
-            try
+            T[] flushBatch = null;
+            lock (_syncRoot)
             {
-                _semaphore.Wait(1000);
-                if (_items.Count < _config.MaxItemsLimit)
+                if (_disposed)
                 {
-                    StartOrUpdateTimer();
-                    _items.Enqueue(item);
+                    return;
+                }
+
+                _items.Enqueue(item);
+                if (_items.Count >= _config.MaxItemsLimit)
+                {
+                    flushBatch = DrainLocked();
                 }
                 else
                 {
-                    StopTimer();
-                    OnTimerCallback(null);
+                    StartOrUpdateTimerLocked();
                 }
             }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Error adding item to live queue: {ex.Message}");
-            }
-            finally
-            {
-                _semaphore.Release();
-            }
 
+            DispatchBatch(flushBatch);
         }
 
-        private void StartOrUpdateTimer()
+        private void StartOrUpdateTimerLocked()
         {
             if (_timer == null)
             {
@@ -77,25 +84,46 @@ namespace SmartPlaylist.Infrastructure.Queue
 
         private void OnTimerCallback(object state)
         {
-            try
+            T[] batch;
+            lock (_syncRoot)
             {
-                _semaphore.Wait(5000);
-                Dequeue();
+                if (_disposed)
+                {
+                    return;
+                }
+                batch = DrainLocked();
             }
-            finally
-            {
-                _semaphore.Release();
-            }
+
+            DispatchBatch(batch);
         }
 
-        private void Dequeue()
+        private T[] DrainLocked()
         {
-            StopTimer();
-            var items = Items.DequeueAll();
-            Task.Run(() => _onDequeue(items));
+            StopTimerLocked();
+            return _items.DequeueAll().ToArray();
         }
 
-        private void StopTimer()
+        private void DispatchBatch(T[] batch)
+        {
+            if (batch == null || batch.Length == 0)
+            {
+                return;
+            }
+
+            Task.Run(() =>
+            {
+                try
+                {
+                    _onDequeue(batch);
+                }
+                catch (Exception ex)
+                {
+                    Logger.Instance?.LogError(ex);
+                }
+            });
+        }
+
+        private void StopTimerLocked()
         {
             _absoluteTimer?.Dispose();
             _timer?.Dispose();

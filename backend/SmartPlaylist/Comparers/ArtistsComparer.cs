@@ -31,6 +31,9 @@ namespace SmartPlaylist.Comparers
 
         private static int CompareStringArrays(string[] x, string[] y)
         {
+            x = x ?? Array.Empty<string>();
+            y = y ?? Array.Empty<string>();
+
             for (var i = 0; i < x.Length && i < y.Length; i++)
             {
                 var res = string.Compare(x[i], y[i], StringComparison.InvariantCultureIgnoreCase);

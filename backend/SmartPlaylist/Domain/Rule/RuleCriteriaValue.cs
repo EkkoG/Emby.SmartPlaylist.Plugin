@@ -27,7 +27,13 @@ namespace SmartPlaylist.Domain.Rule
             Guid userId;
             if (!Guid.TryParse(UserId, out userId) || item.User.Id == userId) return GetItemValue(item);
 
-            User user = Plugin.Instance.GetOrCreateGlobalCache<User>(userId, () =>
+            // Prevent non-administrators from querying another user's private watch/favorite state.
+            if (item.User != null && !(item.User.Policy?.IsAdministrator ?? false))
+            {
+                return GetItemValue(item);
+            }
+
+            User user = Plugin.Instance?.GetOrCreateGlobalCache<User>(userId, () =>
             {
                 return Plugin.Instance.UserManager.GetUserById(userId);
             });

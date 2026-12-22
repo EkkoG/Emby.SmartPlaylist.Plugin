@@ -32,7 +32,7 @@ namespace SmartPlaylist.Domain
             InternalId = dto.InternalId;
             MediaType = MediaTypeGetter.Get(Rules);
             ForceCreate = dto.ForceCreate;
-            OriginalSmartType = SmartType.ConvertFromString<SmartType>(dto.OriginalSmartType, SmartType.Playlist);
+            OriginalSmartType = SmartType.ConvertFromString<SmartType>(dto.OriginalSmartType, SmartType);
             CollectionMode = CollectionMode.ConvertFromString<CollectionMode>(dto.CollectionMode, CollectionMode.Item);
             LastUpdated = dto.LastUpdated;
             LastSync = dto.LastSync;
@@ -57,7 +57,7 @@ namespace SmartPlaylist.Domain
         public NewItemOrder NewItemOrder { get; }
         public UpdateType UpdateType { get; }
         public SmartType SmartType { get; }
-        public SmartType OriginalSmartType { get; }
+        public SmartType OriginalSmartType { get; private set; }
         public CollectionMode CollectionMode { get; }
         public bool Enabled { get; }
         public long InternalId
@@ -69,7 +69,15 @@ namespace SmartPlaylist.Domain
                 _dto.InternalId = _internalid;
             }
         }
-        public bool ForceCreate { get; }
+        public bool ForceCreate { get; private set; }
+
+        public void CompleteSmartTypeMigration()
+        {
+            OriginalSmartType = SmartType;
+            ForceCreate = false;
+            _dto.OriginalSmartType = SmartType.ToString();
+            _dto.ForceCreate = false;
+        }
         public DateTimeOffset? LastShuffleUpdate { get; private set; }
         public DateTime? LastUpdated { get; set; }
         public DateTime? LastSync { get; set; }
@@ -186,11 +194,25 @@ namespace SmartPlaylist.Domain
                 .ToArray();
         }
 
+        private const int MaxRollUpDepth = 16;
+
         private static BaseItem RollUpToItemType(BaseItem item, Type rollType)
         {
             if (item == null || rollType == null)
                 return null;
-            return rollType.IsAssignableFrom(item.GetType()) ? item : RollUpToItemType(item.Parent, rollType);
+
+            var visited = new HashSet<long>();
+            var current = item;
+            int depth = 0;
+            while (current != null && depth++ < MaxRollUpDepth)
+            {
+                if (rollType.IsAssignableFrom(current.GetType()))
+                    return current;
+                if (current.InternalId > 0 && !visited.Add(current.InternalId))
+                    return null;
+                current = current.Parent;
+            }
+            return null;
         }
 
         private BaseItem[] OrderLimitItems(BaseItem[] playlistItems)
@@ -210,10 +232,11 @@ namespace SmartPlaylist.Domain
                 .Where(x => IsMatchRules(x, user));
         }
 
-        public HierarchyStringDto ExplainRules()
+        public HierarchyStringDto ExplainRules(UserDto[] visibleUsers = null)
         {
             HierarchyStringDto where = new HierarchyStringDto("WHERE", 0);
-            Rules.ForEach(x => x.Explain(where, 1, UserDto.All));
+            var users = visibleUsers ?? UserDto.All;
+            Rules.ForEach(x => x.Explain(where, 1, users));
             where.CompressContainers();
             return where;
         }
@@ -270,7 +293,7 @@ namespace SmartPlaylist.Domain
                 UpdateType = _dto.UpdateType,
                 SmartType = _dto.SmartType,
                 UserId = UserId,
-                OriginalSmartType = _dto.OriginalSmartType,
+                OriginalSmartType = OriginalSmartType.ToString(),
                 InternalId = InternalId,
                 CollectionMode = _dto.CollectionMode,
                 LastUpdated = LastUpdated,

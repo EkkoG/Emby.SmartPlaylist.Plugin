@@ -1,46 +1,43 @@
 import * as React from 'react';
-import './TextArea.css'
-import ContentEditable from 'react-contenteditable';
-import * as sanitizeHtml from 'sanitize-html';
+import './TextArea.css';
 import { dismissToast } from '~/common/helpers/utils';
 
-type OnValueChange = (html: string) => void;
-type OnError = (errorMessage: string) => void;
+type OnValueChange = (text: string) => void;
+type OnError = (errorMessage: any) => void;
 
-export type TextAreaProps = { html: string, maxChar?: number, onValueChange: OnValueChange, onError?: OnError }
+export type TextAreaProps = { html: string; maxChar?: number; onValueChange: OnValueChange; onError?: OnError };
 
 export const TextArea: React.FC<TextAreaProps> = props => {
-    if (!props.maxChar) {
-        props.maxChar = 256;
-    }
+    const maxChar = props.maxChar || 256;
+    const [text, setText] = React.useState(props.html || '');
 
-    return <ContentEditable
-        className='textarea textarea-mono emby-textarea'
-        html={props.html}
-        disabled={false}
-        onChange={(e) => { }}
-        onFocus={(e) => { dismissToast(); }}
-        onBlur={(e) => {
-            try {
-                e.stopPropagation();
-                const d = $(e.target);
-                if (d.text().length >= props.maxChar) {
-                    throw new Error("Size limit " + props.maxChar + " exceeded");
+    React.useEffect(() => {
+        setText(props.html || '');
+    }, [props.html]);
+
+    return (
+        <textarea
+            className="textarea textarea-mono emby-textarea"
+            value={text}
+            maxLength={maxChar}
+            onChange={e => setText(e.target.value)}
+            onFocus={() => dismissToast()}
+            onBlur={e => {
+                try {
+                    e.stopPropagation();
+                    const raw = e.currentTarget.value || '';
+                    if (raw.length > maxChar) {
+                        throw new Error('Size limit ' + maxChar + ' exceeded');
+                    }
+                    props.onValueChange(raw.trim() === '' ? '' : raw);
+                } catch (err) {
+                    if (props.onError) {
+                        props.onError(err);
+                    } else {
+                        throw err;
+                    }
                 }
-
-                props.onValueChange(sanitizeHtml(d.text().trim() === "" ? "" : d.html(), {
-                    allowedTags: ["b", "i", "em", "strong", "a", "p", "h1", "br", "div", "ul", "ol", "li"],
-                    allowedAttributes: { a: ["href"] }
-                }));
-
-            } catch (e) {
-                if (props.onError) {
-                    props.onError(e);
-                } else {
-                    throw e;
-                }
-            }
-        }}
-
-    />
+            }}
+        />
+    );
 };

@@ -1,17 +1,19 @@
 ﻿using System;
 using System.Threading.Tasks;
+using MediaBrowser.Common.Extensions;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Model.Services;
-using SmartPlaylist.Handlers.Commands;
-using SmartPlaylist.Infrastructure.MessageBus;
-using SmartPlaylist.Services.SmartPlaylist;
-using SmartPlaylist.Services;
 using SmartPlaylist.Adapters;
 using SmartPlaylist.Contracts;
+using SmartPlaylist.Handlers.Commands;
+using SmartPlaylist.Infrastructure.MessageBus;
+using SmartPlaylist.Services;
+using SmartPlaylist.Services.SmartPlaylist;
 
 namespace SmartPlaylist.Api
 {
+    [Authenticated]
     public class SmartPlaylistService : IService, IRequiresRequest
     {
         private readonly MessageBus _messageBus;
@@ -32,99 +34,263 @@ namespace SmartPlaylist.Api
 
         public IRequest Request { get; set; }
 
-        public Contracts.ResponseDto<SmartPlaylistDto> Post(SaveSortJobPlaylist request)
+        public async Task<object> Post(SaveSortJobPlaylist request)
         {
             try
             {
-                var playlist = request;
-                _smartPlaylistValidator.Validate(playlist);
-
-                Domain.SmartPlaylist smartPlaylist = new Domain.SmartPlaylist(playlist);
-
-                smartPlaylist.SortJob.LastUpdated = DateTime.Now;
-
-                if (smartPlaylist.SortJob.Enabled)
+                if (request == null)
                 {
-                    if (smartPlaylist.SortJob.NextUpdate == null)
-                        smartPlaylist.SortJob.UpdateNextUpdate();
+                    return ResponseDto<SmartPlaylistDto>.CreateError("Invalid playlist payload.");
                 }
 
-                Contracts.SmartPlaylistDto dto = smartPlaylist.ToDto();
+                var currentUser = GetUser();
+                var isAdminOrApiKey = IsAdminOrApiKey(currentUser);
+
+                if (!Guid.TryParse(request.Id, out var playlistId))
+                {
+                    return ResponseDto<SmartPlaylistDto>.CreateError("Invalid smart playlist identifier.");
+                }
+
+                var persistedPlaylist = await _smartPlaylistStore.GetSmartPlaylistAsync(playlistId).ConfigureAwait(false);
+                if (persistedPlaylist != null)
+                {
+                    if (currentUser != null && !isAdminOrApiKey && persistedPlaylist.UserId != currentUser.Id)
+                    {
+                        throw new SecurityException("Access denied to another user's smart playlist.");
+                    }
+                    EnsureCollectionPrivilege(persistedPlaylist, currentUser);
+                    request.UserId = persistedPlaylist.UserId;
+                }
+                else if (currentUser != null && !isAdminOrApiKey)
+                {
+                    request.UserId = currentUser.Id;
+                }
+                else if (request.UserId == Guid.Empty && currentUser != null)
+                {
+                    request.UserId = currentUser.Id;
+                }
+
+                if (currentUser != null && !isAdminOrApiKey)
+                {
+                    EnsureCollectionPrivilege(request, currentUser);
+                    await EnsureLinkedSourceAccessAsync(request, currentUser).ConfigureAwait(false);
+                }
+
+                // Never trust client-supplied InternalId/ForceCreate; inherit from persisted state.
+                if (persistedPlaylist != null)
+                {
+                    request.InternalId = persistedPlaylist.InternalId;
+                    request.ForceCreate = !string.Equals(persistedPlaylist.SmartType, request.SmartType, StringComparison.OrdinalIgnoreCase);
+                    request.OriginalSmartType = string.IsNullOrWhiteSpace(persistedPlaylist.OriginalSmartType)
+                        ? persistedPlaylist.SmartType
+                        : persistedPlaylist.OriginalSmartType;
+                }
+                else
+                {
+                    request.InternalId = 0;
+                    request.ForceCreate = false;
+                    request.OriginalSmartType = request.SmartType;
+                }
+
+                _smartPlaylistValidator.Validate(request);
+
+                Domain.SmartPlaylist smartPlaylist = new Domain.SmartPlaylist(request);
+                smartPlaylist.SortJob.LastUpdated = DateTime.Now;
+
+                if (smartPlaylist.SortJob.Enabled && smartPlaylist.SortJob.NextUpdate == null)
+                {
+                    smartPlaylist.SortJob.UpdateNextUpdate();
+                }
+
+                SmartPlaylistDto dto = smartPlaylist.ToDto();
                 _smartPlaylistStore.Save(dto);
 
                 return ResponseDto<SmartPlaylistDto>.CreateSuccess(dto);
             }
+            catch (SecurityException)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
-                Plugin.Instance.Logger.Error($"Error saving smart playlist: {ex.Message}", request);
+                Plugin.Instance.Logger.ErrorException("Error saving smart playlist sort configuration.", ex);
                 return ResponseDto<SmartPlaylistDto>.CreateError(ex.Message);
             }
         }
-        public Contracts.ResponseDto<SmartPlaylistDto> Post(SaveSmartPlaylist request)
+
+        public async Task<object> Post(SaveSmartPlaylist request)
         {
             try
             {
-                var playlist = request;
-                var user = GetUser();
-
-                playlist.UserId = user.Id;
-                playlist.LastShuffleUpdate = DateTimeOffset.Now.Date;
-
-                _smartPlaylistValidator.Validate(playlist);
-
-                var persistedPlaylist = GetPlaylistFromStore(Guid.Parse(playlist.Id));
-                if (persistedPlaylist != null)
+                if (request == null)
                 {
-                    playlist.InternalId = persistedPlaylist.InternalId;
-                    playlist.ForceCreate = !string.Equals(persistedPlaylist.SmartType, playlist.SmartType, StringComparison.OrdinalIgnoreCase);
-                    playlist.OriginalSmartType = persistedPlaylist.SmartType;
+                    return ResponseDto<SmartPlaylistDto>.CreateError("Invalid playlist payload.");
                 }
 
-                playlist.LastUpdated = DateTime.Now;
-                _smartPlaylistStore.Save(playlist);
+                var currentUser = GetUser();
+                if (currentUser == null && request.UserId == Guid.Empty)
+                {
+                    throw new SecurityException("Authenticated user context is required.");
+                }
 
-                _messageBus.Publish(new UpdateSmartPlaylistCommand(Guid.Parse(playlist.Id), ExecutionModes.OnSave));
+                var isAdminOrApiKey = IsAdminOrApiKey(currentUser);
+                if (!Guid.TryParse(request.Id, out var playlistId))
+                {
+                    return ResponseDto<SmartPlaylistDto>.CreateError("Invalid smart playlist identifier.");
+                }
 
-                return ResponseDto<SmartPlaylistDto>.CreateSuccess(playlist);
+                var persistedPlaylist = await _smartPlaylistStore.GetSmartPlaylistAsync(playlistId).ConfigureAwait(false);
+                if (persistedPlaylist != null)
+                {
+                    if (currentUser != null && !isAdminOrApiKey && persistedPlaylist.UserId != currentUser.Id)
+                    {
+                        throw new SecurityException("Access denied to another user's smart playlist.");
+                    }
+                    EnsureCollectionPrivilege(persistedPlaylist, currentUser);
+                    request.UserId = persistedPlaylist.UserId;
+                }
+                else if (currentUser != null)
+                {
+                    request.UserId = currentUser.Id;
+                }
+
+                if (currentUser != null)
+                {
+                    EnsureCollectionPrivilege(request, currentUser);
+                    if (!isAdminOrApiKey)
+                    {
+                        await EnsureLinkedSourceAccessAsync(request, currentUser).ConfigureAwait(false);
+                    }
+                }
+
+                request.LastShuffleUpdate = DateTimeOffset.Now.Date;
+                _smartPlaylistValidator.Validate(request);
+
+                if (persistedPlaylist != null)
+                {
+                    request.InternalId = persistedPlaylist.InternalId;
+                    request.ForceCreate = !string.Equals(persistedPlaylist.SmartType, request.SmartType, StringComparison.OrdinalIgnoreCase);
+                    request.OriginalSmartType = string.IsNullOrWhiteSpace(persistedPlaylist.OriginalSmartType)
+                        ? persistedPlaylist.SmartType
+                        : persistedPlaylist.OriginalSmartType;
+                }
+                else
+                {
+                    request.InternalId = 0;
+                    request.ForceCreate = false;
+                    request.OriginalSmartType = request.SmartType;
+                }
+
+                request.LastUpdated = DateTime.Now;
+                _smartPlaylistStore.Save(request);
+
+                _messageBus.Publish(new UpdateSmartPlaylistCommand(playlistId, ExecutionModes.OnSave));
+
+                return ResponseDto<SmartPlaylistDto>.CreateSuccess(request);
+            }
+            catch (SecurityException)
+            {
+                throw;
             }
             catch (Exception ex)
             {
-                Plugin.Instance.Logger.Error($"Error saving smart playlist: {ex.Message}", request);
+                Plugin.Instance.Logger.ErrorException("Error saving smart playlist.", ex);
                 return ResponseDto<SmartPlaylistDto>.CreateError(ex.Message);
             }
         }
 
-        private Contracts.SmartPlaylistDto GetPlaylistFromStore(Guid playlistId)
+        public async Task Delete(DeleteSmartPlaylist request)
         {
-            var persistedPlaylist = _smartPlaylistStore.GetSmartPlaylistAsync(playlistId);
-            return persistedPlaylist != null ? ((persistedPlaylist.IsFaulted) ? null : persistedPlaylist.Result) : null;
-        }
+            if (request == null || !Guid.TryParse(request.Id, out var playlistId))
+            {
+                throw new ArgumentException("Invalid smart playlist identifier.");
+            }
 
-        public void Delete(DeleteSmartPlaylist request)
-        {
+            var currentUser = GetUser();
+            var isAdminOrApiKey = IsAdminOrApiKey(currentUser);
+
+            var playlist = await _smartPlaylistStore.GetSmartPlaylistAsync(playlistId).ConfigureAwait(false);
+            if (playlist == null)
+            {
+                return;
+            }
+
+            if (currentUser != null && !isAdminOrApiKey && playlist.UserId != currentUser.Id)
+            {
+                throw new SecurityException("Access denied to another user's smart playlist.");
+            }
+
+            if (currentUser != null && !isAdminOrApiKey && string.Equals(playlist.SmartType, "collection", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new SecurityException("Only administrators can delete global smart collections.");
+            }
+
             try
             {
-                var user = GetUser();
-                var playlist = GetPlaylistFromStore(Guid.Parse(request.Id));
-                if (playlist != null && !request.Keep)
+                if (!request.Keep)
+                {
                     _folderRepository.Remove(SmartPlaylistAdapter.Adapt(playlist));
-                _smartPlaylistStore.Delete(user.Id, request.Id);
+                }
+                _smartPlaylistStore.Delete(playlist.UserId, playlistId.ToString("D"));
             }
             catch (Exception ex)
             {
-                Plugin.Instance.Logger.Error($"Error deleting smart playlist: {ex.Message}", request);
+                Plugin.Instance.Logger.ErrorException("Error deleting smart playlist.", ex);
+                throw;
             }
         }
 
         public async Task<object> Get(GetAppData request)
         {
             var user = GetUser();
+            if (user == null)
+            {
+                throw new SecurityException("Authenticated user session is required.");
+            }
+
             var playlists = await _smartPlaylistStore.LoadPlaylistsAsync(user.Id).ConfigureAwait(false);
 
             return new AppDataResponse
             {
-                Playlists = playlists
+                Playlists = playlists,
+                Sources = SourceDto.ForUser(user),
+                Users = UserDto.ForUser(user)
             };
+        }
+
+        private static bool IsAdminOrApiKey(User user)
+        {
+            return user == null || (user.Policy?.IsAdministrator ?? false);
+        }
+
+        private static void EnsureCollectionPrivilege(SmartPlaylistDto dto, User user)
+        {
+            if (dto != null && user != null && !(user.Policy?.IsAdministrator ?? false)
+                && string.Equals(dto.SmartType, "collection", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new SecurityException("Only administrators can create or modify global smart collections.");
+            }
+        }
+
+        private async Task EnsureLinkedSourceAccessAsync(SmartPlaylistDto dto, User currentUser)
+        {
+            if (dto == null || currentUser == null || (currentUser.Policy?.IsAdministrator ?? false))
+            {
+                return;
+            }
+            if (!string.Equals(dto.SourceType, "Smart Playlist (Execute)", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+            if (dto.Source == null || !Guid.TryParse(dto.Source.Id, out var linkedId))
+            {
+                throw new ArgumentException("Linked Smart Playlist source is invalid.");
+            }
+            var linked = await _smartPlaylistStore.GetSmartPlaylistAsync(linkedId).ConfigureAwait(false);
+            if (linked == null || linked.UserId != currentUser.Id)
+            {
+                throw new SecurityException("Access denied to another user's linked smart playlist.");
+            }
         }
 
         private User GetUser()

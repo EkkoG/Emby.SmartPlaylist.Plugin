@@ -11,9 +11,10 @@ For every filter test, the script computes the exact ground-truth item ID set in
 
 ## Test Coverage
 
-The suite runs 28 test cases on each target server:
+The suite runs 29 test cases on each target server:
 
-1. Check plugin load state, AMD module export (`define(...)`, `viewshow`, `destroy` for Emby 4.9+ `BaseView` mixin), and embedded HTML markup.
+1. Check plugin load state, AMD module export (`define(...)`, `viewshow`, `viewhide`, `viewdestroy`, `destroy`, no `prototype.onResume`/`onPause`), and embedded HTML markup.
+1b. Check unauthenticated HTTP security guard (`POST /smartplaylist/info/not-a-guid`, `GET /smartplaylist/info/...`, `POST /smartplaylist/sort`, `GET /smartplaylist/export/...`, `GET /smartplaylist/log/...` all return HTTP 401 and keep Emby healthy).
 2. Check the `explain_rules` API endpoint and all 4 stream/codec `Getter` ABI methods.
 3. Check `CollectionMode=Series` roll-up, info API member count, and repeat-run idempotency.
 4. Check `CollectionMode=Season` roll-up with exact season IDs.
@@ -21,7 +22,7 @@ The suite runs 28 test cases on each target server:
 6. Check in-place collection mode switches (`Item -> Season -> Series -> Item`) and stale member removal.
 7. Check a playlist with stale `CollectionMode=Series` across three runs (zero duplicates) and rule switches.
 8. Check movie `Year` rules (`is`, `is in the range`, `is greater than`, `is less than`) with exact-set oracles.
-9. Check string and regex rules (`Movie Name is`, `Name starts with`, `ends with`, `contains`, `regular expression (match)`, `regular expression (no match)`) with exact-set oracles.
+9. Check string and regex rules (`Movie Name is`, `Name starts with`, `ends with`, `contains`, `does not contain`, `regular expression (match)`, `regular expression (no match)`) with exact-set oracles.
 10. Check `Genre` (`is`, `is not`) on movies and `Genre (Tree Crawl)` on TV episodes rolled up to series.
 11. Check `Tag` on movies and `Tag (Tree Crawl)` on TV series and episodes (using a temporary tag removed in `finally`).
 12. Check `Studio` on movies and `Studio (Tree Crawl)` on TV episodes rolled up to series.
@@ -34,7 +35,7 @@ The suite runs 28 test cases on each target server:
 19. Check user-state `Favorite` on movies and `Favorite (Tree Crawl)` on TV series.
 20. Check user-state `Played` (`is true`, `is false`) and `Play Count` (`is greater than 0`).
 21. Check `Date Added` (`is`, reversed same-day `is in the range`, and complementary `is in the last` / `is not in the last` partition).
-22. Check `Rating (Community)`, `Runtime(minutes)`, `Season` + `Episode`, and `Path/Filename` with exact-set oracles.
+22. Check `Rating (Community)`, `Runtime(minutes)`, `Season` + `Episode`, `Path/Filename`, and `Resolution Height` with exact-set oracles.
 23. Check `Director` and `Metadata: Tmdb Id` with exact-set oracles.
 24. Check `Stream: Video Codec`, `Stream: Audio Codec`, `Stream: Audio Language`, and `Stream: Subtitle Language` with exact-set oracles.
 25. Check the scheduled `Refresh all Smart Playlists and Collections` task with `UpdateType=Daily`.

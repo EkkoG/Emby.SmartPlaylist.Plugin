@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -40,7 +41,7 @@ namespace SmartPlaylist
         public ISmartPlaylistStore SmartPlaylistStore { get; }
         public IUserManager UserManager { get; }
         public ILibraryManager LibraryManager { get; }
-        public Dictionary<object, object> GlobalCache { get; } = new Dictionary<object, object>();
+        public ConcurrentDictionary<object, object> GlobalCache { get; } = new ConcurrentDictionary<object, object>();
         public Plugin(IApplicationPaths applicationPaths, IXmlSerializer xmlSerializer,
             IPlaylistManager playlistManager,
             ILibraryManager libraryManager,
@@ -90,17 +91,19 @@ namespace SmartPlaylist
 
         public T GetOrCreateGlobalCache<T>(object key, Func<T> createFunction)
         {
-            if (GlobalCache.ContainsKey(key))
-                return (T)GlobalCache[key];
-            else
+            if (GlobalCache.TryGetValue(key, out var existing))
             {
-                T item = createFunction();
-                if (item == null)
-                    return default(T);
-
-                GlobalCache.Add(key, item);
-                return item;
+                return (T)existing;
             }
+
+            T item = createFunction();
+            if (item == null)
+            {
+                return default(T);
+            }
+
+            GlobalCache[key] = item;
+            return item;
         }
 
         public ImageFormat ThumbImageFormat => ImageFormat.Png;
@@ -111,16 +114,16 @@ namespace SmartPlaylist
             {
                 new PluginPageInfo
                 {
-                    Name = "smartplaylist.2.6.0.1.html",
-                    EmbeddedResourcePath = GetType().Namespace + ".Configuration.smartplaylist.2.6.0.1.html",
+                    Name = "smartplaylist.2.6.1.0.html",
+                    EmbeddedResourcePath = GetType().Namespace + ".Configuration.smartplaylist.2.6.1.0.html",
                     EnableInMainMenu = true,
                     MenuIcon = "subscriptions",
                     IsMainConfigPage = true
                 },
                 new PluginPageInfo
                 {
-                    Name = "smartplaylist.2.6.0.1.js",
-                    EmbeddedResourcePath = GetType().Namespace + ".Configuration.smartplaylist.2.6.0.1.js"
+                    Name = "smartplaylist.2.6.1.0.js",
+                    EmbeddedResourcePath = GetType().Namespace + ".Configuration.smartplaylist.2.6.1.0.js"
                 }
             };
         }

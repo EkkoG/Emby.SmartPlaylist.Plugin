@@ -14,7 +14,7 @@ namespace SmartPlaylist.Domain.Operator.Operators.StringOperators
 
         public override bool CompareArrayToString(ArrayValue<StringValue> itemValue, StringValue value)
         {
-            return itemValue.Values.All(x => !x.Contains(value));
+            return itemValue?.Values.All(x => x == null || !x.Contains(value)) ?? true;
         }
     }
 }

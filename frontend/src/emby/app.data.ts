@@ -14,10 +14,11 @@ type ApiClient = {
     appVersion(): string;
     deviceName(): string;
     appName(): string;
+    getUrl?(path: string, params?: any): string;
     ajax<T = any>(request: any): Promise<T>;
 };
 
-export const version = "2.6.0.1";
+export const version = "2.6.1.0";
 
 declare global {
     // tslint:disable-next-line:interface-name
@@ -36,16 +37,17 @@ export function convertResponse<T>(data: T): T {
     return data;
 }
 
-function getContextPath() {
-    var ctx = window.location.pathname,
-        path = '/' !== ctx ? ctx.substring(0, ctx.indexOf('/', 1) + 1) : ctx;
-    return path + (/\/$/.test(path) ? '' : '/');
+function buildUrl(path: string): string {
+    if (window.ApiClient && typeof window.ApiClient.getUrl === 'function') {
+        return window.ApiClient.getUrl(path);
+    }
+    return `../${path}`;
 }
 
 export const loadAppData = async (appId: string): Promise<AppData> => {
     let appData = await window.ApiClient.ajax<AppData>(
         {
-            url: `../smartplaylist/appData?v=${version}`,
+            url: buildUrl(`smartplaylist/appData?v=${version}`),
             type: 'GET',
             headers: {
                 Accept: 'application/json',
@@ -67,7 +69,7 @@ export const loadAppData = async (appId: string): Promise<AppData> => {
 export const saveAppPlaylist = async (playlist: AppPlaylist, sortJobSave: boolean): Promise<ServerResponse<Playlist>> => {
     let response = await window.ApiClient.ajax<ServerResponse<Playlist>>(
         {
-            url: `../smartplaylist${sortJobSave ? "/sort" : ""}?v=${version}`,
+            url: buildUrl(`smartplaylist${sortJobSave ? "/sort" : ""}?v=${version}`),
             type: 'POST',
             headers: {
                 Accept: 'application/json',
@@ -86,7 +88,7 @@ export const saveAppPlaylist = async (playlist: AppPlaylist, sortJobSave: boolea
 export const deletePlaylist = async (playlistId: string, keep: boolean): Promise<any> => {
     return window.ApiClient.ajax(
         {
-            url: `../smartplaylist/${playlistId}/${keep}?v=${version}`,
+            url: buildUrl(`smartplaylist/${encodeURIComponent(playlistId)}/${keep}?v=${version}`),
             type: 'DELETE',
         }
     );
@@ -95,7 +97,7 @@ export const deletePlaylist = async (playlistId: string, keep: boolean): Promise
 export const viewPlaylist = async (playlistId: string, execute: boolean): Promise<PlaylistInfo> => {
     let playlistInfo = await window.ApiClient.ajax<PlaylistInfo>(
         {
-            url: `../smartplaylist/info/${playlistId}?v=${version}`,
+            url: buildUrl(`smartplaylist/info/${encodeURIComponent(playlistId)}?v=${version}`),
             type: execute ? 'POST' : 'GET',
             headers: {
                 Accept: 'application/json',
@@ -114,7 +116,7 @@ export const viewPlaylist = async (playlistId: string, execute: boolean): Promis
 export const viewPlaylistLog = (playlistId: string): Promise<string> => {
     return window.ApiClient.ajax(
         {
-            url: `../smartplaylist/log/${playlistId}/?v=${version}`,
+            url: buildUrl(`smartplaylist/log/${encodeURIComponent(playlistId)}/?v=${version}`),
             type: 'GET',
             contentType: 'text/plain',
             dataType: 'text'
@@ -125,7 +127,7 @@ export const viewPlaylistLog = (playlistId: string): Promise<string> => {
 export const explainPlaylistRules = async (playlist: AppPlaylist): Promise<ServerResponse<HierarchyString>> => {
     let response = await window.ApiClient.ajax(
         {
-            url: `../smartplaylist/explain_rules?v=${version}`,
+            url: buildUrl(`smartplaylist/explain_rules?v=${version}`),
             type: 'POST',
             headers: {
                 Accept: 'application/json',
@@ -151,7 +153,7 @@ export const importFile = async (props: Upload): Promise<ServerResponse<string>>
 
     let response = await window.ApiClient.ajax(
         {
-            url: `../smartplaylist/import?v=${version}`,
+            url: buildUrl(`smartplaylist/import?v=${version}`),
             type: 'POST',
             headers: {
                 Accept: 'application/json',
