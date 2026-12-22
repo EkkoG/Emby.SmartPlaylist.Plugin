@@ -295,5 +295,53 @@ namespace SmartPlaylist.Tests
             pastJob.UpdateNextUpdate();
             Assert.False(pastJob.AvailableToSort());
         }
+
+        [Fact]
+        public void IsNotStringOperator_ArrayValues_ExcludesMatchingElementsWithoutDoubleNegation()
+        {
+            var op = new SmartPlaylist.Domain.Operator.Operators.StringOperators.IsNotStringOperator();
+            var target = StringValue.Create("Comedy");
+
+            // Single matching element must return false.
+            var onlyComedy = ArrayValue<StringValue>.Create(new[] { StringValue.Create("Comedy") });
+            Assert.False(op.Compare(onlyComedy, target));
+
+            // Multi-element array containing a case-insensitive match must return false.
+            var mixedComedy = ArrayValue<StringValue>.Create(new[] { StringValue.Create("Action"), StringValue.Create("comedy") });
+            Assert.False(op.Compare(mixedComedy, target));
+
+            // Array without the excluded value must return true.
+            var noComedy = ArrayValue<StringValue>.Create(new[] { StringValue.Create("Action"), StringValue.Create("Drama") });
+            Assert.True(op.Compare(noComedy, target));
+
+            // Empty array has no excluded value and must return true.
+            var empty = ArrayValue<StringValue>.Create(Array.Empty<StringValue>());
+            Assert.True(op.Compare(empty, target));
+
+            // Scalar string behavior remains unchanged.
+            Assert.False(op.Compare(StringValue.Create("comedy"), target));
+            Assert.True(op.Compare(StringValue.Create("Drama"), target));
+        }
+
+        [Fact]
+        public void FilterPlaylistItems_GenreIsNot_ReturnsExactComplement()
+        {
+            using var ctx = new InMemoryEmbyContext();
+            var user = TestFixtures.CreateUser();
+            var rules = TestFixtures.CreateRuleTree(
+                "All",
+                TestFixtures.Rule("Genre", "is not", "string", StringValue.Create("Comedy")));
+
+            var sp = new SmartPlaylist.Domain.SmartPlaylist(TestFixtures.CreateDto("No Comedy", rules, userId: user.Id));
+            var folder = new StubUserFolder(user, sp, Array.Empty<BaseItem>());
+            var m1 = ctx.CreateMovie(1, "Pure Comedy", 2022, new[] { "Comedy" });
+            var m2 = ctx.CreateMovie(2, "Action Comedy", 2022, new[] { "Action", "Comedy" });
+            var m3 = ctx.CreateMovie(3, "Pure Drama", 2022, new[] { "Drama" });
+            var m4 = ctx.CreateMovie(4, "No Genre", 2022, Array.Empty<string>());
+
+            var result = sp.FilterPlaylistItems(folder, new BaseItem[] { m1, m2, m3, m4 }, includeExistingItems: false);
+
+            Assert.Equal(new long[] { 3, 4 }, result.Select(x => x.InternalId).OrderBy(x => x).ToArray());
+        }
     }
 }

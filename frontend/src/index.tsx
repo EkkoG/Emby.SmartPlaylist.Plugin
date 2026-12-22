@@ -5,16 +5,94 @@ import App from '~/app';
 const rootRegistry: WeakMap<Element, any> =
     (window as any).__smartPlaylistRoots || ((window as any).__smartPlaylistRoots = new WeakMap<Element, any>());
 
-const appElements = document.querySelectorAll('#smartplaylist-root');
-const appElement = appElements[appElements.length - 1];
+function findRootElement(view?: Element | null): Element | null {
+    if (view) {
+        return view.querySelector('#smartplaylist-root');
+    }
+    const appElements = document.querySelectorAll('#smartplaylist-root');
+    return appElements.length > 0 ? appElements[appElements.length - 1] : null;
+}
 
-if (appElement) {
+function unmountMounted(mounted: { appElement: Element; root: any } | null): void {
+    if (!mounted) {
+        return;
+    }
+    const { appElement, root } = mounted;
+    if (root) {
+        try {
+            root.unmount();
+        } catch (_err) {
+            // Ignore unmount errors if Emby already detached the view.
+        }
+    }
+    if (appElement) {
+        rootRegistry.delete(appElement);
+    }
+}
+
+function mountApp(view?: Element | null): { appElement: Element; root: any } | null {
+    const appElement = findRootElement(view);
+    if (!appElement) {
+        return null;
+    }
     let root = rootRegistry.get(appElement);
     if (!root) {
         root = createRoot(appElement);
         rootRegistry.set(appElement, root);
     }
     root.render(<App appId={appElement.getAttribute('data-app-id')} />);
+    return { appElement, root };
+}
+
+/**
+ * Emby plugin view controller constructor (exported as an AMD module).
+ *
+ * Intentionally omits prototype.onResume and prototype.onPause so Emby 4.9+
+ * viewmanager.js mixes in BaseView (providing onBeginResume, onResume, onPause,
+ * scroller handling, and header binding) before invoking this constructor.
+ */
+function SmartPlaylistController(this: any, view?: Element, _params?: any) {
+    const self = this;
+    let destroyed = false;
+    let mounted = mountApp(view);
+
+    const onViewShow = () => {
+        if (destroyed) {
+            return;
+        }
+        if (mounted && !document.contains(mounted.appElement)) {
+            unmountMounted(mounted);
+            mounted = null;
+        }
+        if (!mounted) {
+            mounted = mountApp(view);
+        }
+    };
+
+    if (view && typeof view.addEventListener === 'function') {
+        view.addEventListener('viewshow', onViewShow);
+    }
+
+    const baseDestroy = typeof self.destroy === 'function' ? self.destroy : null;
+    self.destroy = function (this: any) {
+        if (destroyed) {
+            return;
+        }
+        destroyed = true;
+        if (view && typeof view.removeEventListener === 'function') {
+            view.removeEventListener('viewshow', onViewShow);
+        }
+        unmountMounted(mounted);
+        mounted = null;
+        if (baseDestroy) {
+            baseDestroy.apply(self, arguments);
+        }
+    };
+}
+
+// Standalone dev server fallback (outside Emby's AMD RequireJS loader).
+if (typeof (window as any).define !== 'function' || !(window as any).define.amd) {
+    mountApp(null);
 }
 
 if (process.env.NODE_ENV !== 'production') {
@@ -22,3 +100,5 @@ if (process.env.NODE_ENV !== 'production') {
     const { whyDidYouUpdate } = require('why-did-you-update');
     whyDidYouUpdate(React);
 }
+
+export default SmartPlaylistController;

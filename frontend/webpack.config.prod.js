@@ -8,9 +8,11 @@ const { TypedCssModulesPlugin } = require('typed-css-modules-webpack-plugin');
 
 const MiniCssExtractPlugin = require('mini-css-extract-plugin');
 const MiniCssExtractPluginConfig = new MiniCssExtractPlugin({
-    filename: 'smartplaylist.2.6.0.0.css',
+    filename: 'smartplaylist.2.6.0.1.css',
 });
 const outDir = path.join(__dirname, '../backend/SmartPlaylist/Configuration');
+const srcRoot = path.resolve(__dirname, './src');
+const embyRoot = path.resolve(srcRoot, 'emby');
 
 module.exports = {
     mode: 'production',
@@ -20,20 +22,32 @@ module.exports = {
             globPattern: 'src/**/*.css',
         }),
         new webpack.NormalModuleReplacementPlugin(/./, function (resource) {
-            if (!resource.context.includes('emby')) {
-                const component = resource.request.match(/[^\/]+$/)[0];
-                const isFileExists = fs.existsSync(
-                    path.resolve(__dirname, `./src/emby/components/${component}.tsx`),
-                );
-                if (isFileExists) {
-                    resource.request = `~/emby/components/${component}`;
-                }
-                const isFileExists2 = fs.existsSync(
-                    path.resolve(__dirname, `./src/emby/${component}.ts`),
-                );
-                if (isFileExists2) {
-                    resource.request = `~/emby/${component}`;
-                }
+            if (!resource.context || !resource.request) {
+                return;
+            }
+            const relFromSrc = path.relative(srcRoot, resource.context);
+            const isInSrc = relFromSrc === '' || (!relFromSrc.startsWith('..') && !path.isAbsolute(relFromSrc));
+            const relFromEmby = path.relative(embyRoot, resource.context);
+            const isInEmby = relFromEmby === '' || (!relFromEmby.startsWith('..') && !path.isAbsolute(relFromEmby));
+            if (!isInSrc || isInEmby || resource.context.includes('node_modules')) {
+                return;
+            }
+            const match = resource.request.match(/[^\/]+$/);
+            if (!match) {
+                return;
+            }
+            const component = match[0];
+            const isFileExists = fs.existsSync(
+                path.resolve(__dirname, `./src/emby/components/${component}.tsx`),
+            );
+            if (isFileExists) {
+                resource.request = `~/emby/components/${component}`;
+            }
+            const isFileExists2 = fs.existsSync(
+                path.resolve(__dirname, `./src/emby/${component}.ts`),
+            );
+            if (isFileExists2) {
+                resource.request = `~/emby/${component}`;
             }
         }),
     ],
@@ -64,7 +78,11 @@ module.exports = {
 
     output: {
         path: outDir,
-        filename: 'smartplaylist.2.6.0.0.js',
+        filename: 'smartplaylist.2.6.0.1.js',
+        library: {
+            type: 'amd',
+            export: 'default',
+        },
     },
 
     module: {

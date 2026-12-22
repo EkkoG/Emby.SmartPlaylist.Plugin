@@ -2,65 +2,77 @@
 
 This directory contains the end-to-end (E2E) test suite for `Emby.SmartPlaylist.Plugin`: [test_smartplaylist_e2e.py](test_smartplaylist_e2e.py).
 The script uses only the Python 3 standard library.
-You can run the suite against one or more Emby Server instances (4.8, 4.9, and 4.10) in parallel.
+You can run the suite against one or more live Emby Server instances (`4.8`, `4.9`, `4.10`, and `4.11` beta).
+
+## Full-Library Exact-Set Oracles
+
+At startup, the suite scans every non-virtual movie, series, and episode from the target Emby Server via the native Emby REST API.
+For every filter test, the script computes the exact ground-truth item ID set independently and checks `actual_ids == expected_ids` (100% precision and 100% recall).
 
 ## Test Coverage
 
-The suite runs 19 test cases on each target server:
+The suite runs 28 test cases on each target server:
 
-1. Check plugin load state and embedded JS/HTML configuration resources.
-2. Check the `explain_rules` API endpoint and all 4 Emby 4.8/4.9/4.10 stream/codec `Getter` methods.
-3. Check `CollectionMode=Series` roll-up, direct member count in the info API, and repeat-run idempotency.
-4. Check `CollectionMode=Season` roll-up and child item type.
-5. Check `CollectionMode=Item` episode selection and repeat-run idempotency.
-6. Check collection mode switches (`Item -> Season -> Series -> Item`) and stale member removal.
-7. Check a playlist with stale `CollectionMode=Series` across three runs (zero duplicates) and rule updates (clean removal).
-8. Check movie `Year` exact match (`is`) and range (`is in the range`) rules.
-9. Check `Movie Name` exact match and `Name` regular expression match rules.
-10. Check `Genre` on movies and `Genre (Tree Crawl)` on TV episodes rolled up to series.
-11. Check nested rule groups (`All` outer group with an `Any` inner group).
-12. Check collection cleanup when an updated rule matches zero items.
-13. Check item limits (`Limit.MaxItems`) and ordering (`OrderBy`) on collections and playlists.
-14. Check the scheduled `Sort all Smart Playlists` task (`SortJob`).
-15. Check chained execution (`SourceType=Smart Playlist (Execute)`).
-16. Check user-state filtering (`Favorite` toggle on and off).
-17. Check `Date Added` calendar-date range and `is in the last` period rules (`16b`).
-18. Check `Live` incremental sync survival for collections and playlists, and automatic addition of a newly favorited movie.
-19. Check teardown to confirm that zero temporary `__e2e_sp_` collections or playlists remain and all user states are restored.
+1. Check plugin load state, AMD module export (`define(...)`, `viewshow`, `destroy` for Emby 4.9+ `BaseView` mixin), and embedded HTML markup.
+2. Check the `explain_rules` API endpoint and all 4 stream/codec `Getter` ABI methods.
+3. Check `CollectionMode=Series` roll-up, info API member count, and repeat-run idempotency.
+4. Check `CollectionMode=Season` roll-up with exact season IDs.
+5. Check `CollectionMode=Item` episode selection with exact episode IDs.
+6. Check in-place collection mode switches (`Item -> Season -> Series -> Item`) and stale member removal.
+7. Check a playlist with stale `CollectionMode=Series` across three runs (zero duplicates) and rule switches.
+8. Check movie `Year` rules (`is`, `is in the range`, `is greater than`, `is less than`) with exact-set oracles.
+9. Check string and regex rules (`Movie Name is`, `Name starts with`, `ends with`, `contains`, `regular expression (match)`, `regular expression (no match)`) with exact-set oracles.
+10. Check `Genre` (`is`, `is not`) on movies and `Genre (Tree Crawl)` on TV episodes rolled up to series.
+11. Check `Tag` on movies and `Tag (Tree Crawl)` on TV series and episodes (using a temporary tag removed in `finally`).
+12. Check `Studio` on movies and `Studio (Tree Crawl)` on TV episodes rolled up to series.
+13. Check nested rule groups (`All` with inner `Any`, and `Any` with inner `All`).
+14. Check collection (`1 -> 0`) and playlist (`N -> 0`) cleanup when a rule matches zero items.
+15. Check item limits (`Limit.MaxItems` with `Added date desc` top-N cutoff) and playlist ordering (`Runtime asc` and `Runtime desc`).
+16. Check the scheduled `Sort all Smart Playlists` task (`SortJob`).
+17. Check `SourceType=Smart Playlist (Execute)` chaining (plus `SourceType=Collection` and `SourceType=Playlist` when `--user-token` is set).
+18. Check mixed media types (`Movie` + `Episode`) in one playlist and repeat-run idempotency.
+19. Check user-state `Favorite` on movies and `Favorite (Tree Crawl)` on TV series.
+20. Check user-state `Played` (`is true`, `is false`) and `Play Count` (`is greater than 0`).
+21. Check `Date Added` (`is`, reversed same-day `is in the range`, and complementary `is in the last` / `is not in the last` partition).
+22. Check `Rating (Community)`, `Runtime(minutes)`, `Season` + `Episode`, and `Path/Filename` with exact-set oracles.
+23. Check `Director` and `Metadata: Tmdb Id` with exact-set oracles.
+24. Check `Stream: Video Codec`, `Stream: Audio Codec`, `Stream: Audio Language`, and `Stream: Subtitle Language` with exact-set oracles.
+25. Check the scheduled `Refresh all Smart Playlists and Collections` task with `UpdateType=Daily`.
+26. Check editing a rule on an active `Live` playlist without turning `Live` off.
+27. Check `Live` incremental sync survival, dynamic addition of a newly favorited movie, and `SourceType` scope isolation.
+28. Check teardown to confirm that zero temporary `__e2e_sp_` collections or playlists remain and all `Favorite`, `Played`, and `Tag` states are restored.
 
 ## How to Run
 
 ### Fast Run (Skip Live Queue Wait)
 
-Use `--skip-live` to skip test 18 (which waits about 2 minutes for the live queue):
+Use `--skip-live` to skip test 27 (which waits for the Live queue):
 
 ```bash
 EMBY_API_KEY="<your-api-key>" python3 tests/e2e/test_smartplaylist_e2e.py \
-  --target "4.10=http://127.0.0.1:18090|4.10.3.0" \
+  --target "4.11-beta=http://127.0.0.1:20090|4.11.0.27" \
   --skip-live
 ```
 
-### Full Multi-Version Run (Include Live Sync)
+### Full Run (Include Live Sync)
 
-Run all 19 tests across Emby 4.8, 4.9, and 4.10 in parallel:
+Run all 28 tests against a target server:
 
 ```bash
 python3 tests/e2e/test_smartplaylist_e2e.py \
   --api-key-file /path/to/config.yaml \
   --ssh-host user@nas-host \
-  --target "4.8=http://nas-host:17090|4.8.11.0|/path/to/run_4811/data/smartplaylists" \
-  --target "4.9=http://nas-host:19090|4.9.5.0|/path/to/run_4950/data/smartplaylists" \
   --target "4.10=http://nas-host:18090|4.10.3.0|/path/to/run_41030/data/smartplaylists" \
   --verify-existing-boxset "All TV"
 ```
 
 ## Command-Line Options
 
-- `--target`: Target definition in the format `label=url[|expected_version][|smartplaylists_dir]`. Repeat this flag to test multiple servers in parallel.
+- `--target`: Target definition in the format `label=url[|expected_version][|smartplaylists_dir]`. Repeat this flag to test multiple servers.
 - `--api-key`, `--api-key-file`, or `EMBY_API_KEY`: Provide the Emby API key. Do not commit keys to source control.
-- `--user-token`: Optional Emby user session token. When set, the script uses the plugin `DELETE` API to remove temporary rule files without SSH.
+- `--user-token`: Optional Emby user session token. Enables the plugin `DELETE` API and `SourceType=Collection`/`Playlist` checks.
 - `--user-id`: Optional Emby user ID. Defaults to the first administrator account.
 - `--ssh-host`: Optional SSH host used to remove temporary `.json`, `.log`, and `.failed` files during headless API-key runs.
-- `--skip-live`: Skip test 18 (`Live` incremental sync).
+- `--skip-live`: Skip test 27 (`Live` incremental sync).
 - `--verify-existing-boxset`: Name of an existing collection that must keep its item count after `Live` sync. Repeat as needed.
 - `--json-out`: Optional file path to save the full JSON test report.

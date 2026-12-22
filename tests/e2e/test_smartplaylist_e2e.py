@@ -2,10 +2,11 @@
 """End-to-end test suite for Emby.SmartPlaylist.Plugin.
 
 Runs with the Python 3 standard library against one or more live Emby Server
-instances (4.8, 4.9, and 4.10). Discovers sample items from each target server,
-creates isolated temporary rules prefixed with ``__e2e_sp_``, checks filtering,
-roll-up, ordering, limit, sort-job, chaining, user-state, and Live sync
-behavior, and removes all temporary artifacts in ``finally``.
+instances (4.8, 4.9, 4.10, and 4.11 beta). Scans the full non-virtual library
+from each target server to build exact ground-truth item sets, creates isolated
+temporary rules prefixed with ``__e2e_sp_``, verifies exact-set filtering,
+roll-up, ordering, limit, sort-job, scheduled refresh, chaining, user-state,
+and Live sync behavior, and removes all temporary artifacts in ``finally``.
 """
 
 from __future__ import annotations
@@ -22,15 +23,16 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 
 PREFIX = "__e2e_sp_"
-UNSAFE_JSV_CHARS = set(',{}"')
+UNSAFE_JSV_CHARS = set(',{}"[]\r\n')
 
 
 # ---------------------------------------------------------------------------
@@ -61,6 +63,11 @@ def val_regex(pattern: str, case_sensitive: bool = False) -> dict[str, Any]:
 def val_list_map(value: str, mapped: str | None = None) -> dict[str, Any]:
     # ListMapValueParser expects {map:(.*),value:(.*),kind:listMapValue}
     return {"Map": mapped if mapped is not None else value, "Value": value, "Kind": "listMapValue"}
+
+
+def val_date(iso_str: str) -> dict[str, Any]:
+    # DateValueParser expects {kind:date,value:(.*)}
+    return {"Kind": "date", "Value": iso_str}
 
 
 def val_date_range(from_iso: str, to_iso: str) -> dict[str, Any]:
@@ -197,7 +204,7 @@ def build_smartplaylist_dto(
 
 
 # ---------------------------------------------------------------------------
-# HTTP Client and Library Fixture Discovery
+# HTTP Client and Full-Library Oracle Helpers
 # ---------------------------------------------------------------------------
 
 class EmbyClient:
@@ -205,6 +212,8 @@ class EmbyClient:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.user_token = user_token
+        # Bypass system proxies for direct LAN and localhost access.
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def request(
         self,
@@ -223,7 +232,7 @@ class EmbyClient:
             data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             headers["Content-Type"] = "application/json; charset=utf-8"
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with self._opener.open(req, timeout=timeout) as resp:
             raw = resp.read()
             ct = resp.headers.get("Content-Type", "")
             if not raw:
@@ -231,6 +240,30 @@ class EmbyClient:
             if "json" in ct or raw.lstrip().startswith((b"{", b"[")):
                 return resp.status, json.loads(raw.decode("utf-8"))
             return resp.status, raw
+
+    def get_all_items(
+        self,
+        user_id_nodash: str,
+        item_type: str,
+        fields: str,
+        page_size: int = 1000,
+    ) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        start = 0
+        while True:
+            _, res = self.request(
+                f"/emby/Users/{user_id_nodash}/Items?IncludeItemTypes={item_type}"
+                f"&Recursive=true&IsVirtualItem=false&Fields={fields}"
+                f"&StartIndex={start}&Limit={page_size}",
+                timeout=60,
+            )
+            batch = list(res.get("Items", []))
+            items.extend(batch)
+            total = int(res.get("TotalRecordCount", len(items)))
+            if not batch or len(items) >= total:
+                break
+            start += len(batch)
+        return items
 
     def wait_ready(self, max_wait: int = 90) -> dict[str, Any]:
         deadline = time.time() + max_wait
@@ -246,27 +279,105 @@ class EmbyClient:
         raise RuntimeError(f"Emby at {self.base_url} not ready within {max_wait}s: {last_err}")
 
 
+def studio_names(item: dict[str, Any]) -> list[str]:
+    out: list[str] = []
+    for st in item.get("Studios") or []:
+        if isinstance(st, dict) and st.get("Name"):
+            out.append(str(st["Name"]))
+        elif isinstance(st, str) and st:
+            out.append(st)
+    return out
+
+
+def director_names(item: dict[str, Any]) -> list[str]:
+    return [
+        str(p["Name"])
+        for p in (item.get("People") or [])
+        if p.get("Type") == "Director" and p.get("Name")
+    ]
+
+
+def runtime_minutes(item: dict[str, Any]) -> int | None:
+    ticks = item.get("RunTimeTicks")
+    if ticks is None:
+        return None
+    # Matches C# (int)TimeSpan.FromTicks(ticks).TotalMinutes
+    return int(int(ticks) // 600_000_000)
+
+
+def stream_values(item: dict[str, Any], stream_type: str, field_name: str) -> set[str]:
+    vals: set[str] = set()
+    for st in item.get("MediaStreams") or []:
+        if st.get("Type") == stream_type and st.get(field_name):
+            vals.add(str(st[field_name]).lower())
+    return vals
+
+
+def parse_item_date_day(item: dict[str, Any]) -> date | None:
+    dc = str(item.get("DateCreated") or "")
+    if len(dc) < 10:
+        return None
+    try:
+        return date.fromisoformat(dc[:10])
+    except ValueError:
+        return None
+
+
+def parse_item_timestamp(item: dict[str, Any]) -> datetime:
+    raw = str(item.get("DateCreated") or "").strip()
+    if not raw:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    normalized = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+    # Truncate fractional seconds to 6 digits for Python < 3.11 compatibility.
+    normalized = re.sub(r"(\.\d{6})\d+", r"\1", normalized)
+    try:
+        dt = datetime.fromisoformat(normalized)
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return datetime.min.replace(tzinfo=timezone.utc)
+
+
+def assert_exact_ids(label: str, actual: set[str], expected: set[str]) -> None:
+    if actual != expected:
+        missing = sorted(expected - actual)
+        extra = sorted(actual - expected)
+        raise AssertionError(
+            f"{label}: exact-set mismatch (actual={len(actual)}, expected={len(expected)}, "
+            f"missing={missing[:10]}, extra={extra[:10]})"
+        )
+
+
+def is_safe_name(name: str) -> bool:
+    return bool(name) and len(name) >= 2 and name == name.strip() and not any(ch in UNSAFE_JSV_CHARS for ch in name)
+
+
 @dataclass
 class LibraryFixtures:
     user_id_nodash: str
     user_id_dash: str
     user_name: str
+    all_movies: list[dict[str, Any]]
+    all_series_by_id: dict[str, dict[str, Any]]
+    series_ids_with_episodes: set[str]
+    series_episode_genres: dict[str, set[str]]
+    series_episode_studios: dict[str, set[str]]
     series1: dict[str, Any]
-    series1_episode_count: int
+    series1_orig_favorite: bool
+    series1_episodes: list[dict[str, Any]]
+    series1_episode_ids: set[str]
     series1_season_ids: list[str]
     series2: dict[str, Any]
-    series2_episode_count: int
+    series2_episode_ids: set[str]
     movie1: dict[str, Any]
     movie1_orig_favorite: bool
     movie2: dict[str, Any]
     movie2_orig_played: bool
     series_genre: str
     movie_genre: str
+    movie_studio: str
+    series_studio: str
+    movie_director: str
     total_movies: int
-
-
-def is_safe_name(name: str) -> bool:
-    return bool(name) and len(name) >= 2 and not any(ch in UNSAFE_JSV_CHARS for ch in name)
 
 
 def discover_fixtures(client: EmbyClient, preferred_user_id: str | None = None) -> LibraryFixtures:
@@ -282,45 +393,69 @@ def discover_fixtures(client: EmbyClient, preferred_user_id: str | None = None) 
     uid_nodash = chosen["Id"].replace("-", "")
     uid_dash = str(uuid.UUID(uid_nodash))
 
-    # Fetch series to count duplicate names before choosing unique fixtures.
-    _, series_res = client.request(
-        f"/emby/Users/{uid_nodash}/Items?IncludeItemTypes=Series&Recursive=true&Fields=Genres,ProductionYear&Limit=500",
-        timeout=60,
+    # Fetch the full non-virtual Movie, Series, and Episode index for exact-set oracles.
+    movie_fields = (
+        "Genres,ProductionYear,DateCreated,CommunityRating,OfficialRating,"
+        "RunTimeTicks,Path,Studios,Tags,People,ProviderIds,MediaStreams,UserData"
     )
-    all_series = series_res.get("Items", [])
-    series_name_counts = Counter(s.get("Name", "") for s in all_series)
+    all_movies = client.get_all_items(uid_nodash, "Movie", movie_fields, page_size=500)
+    all_series = client.get_all_items(
+        uid_nodash,
+        "Series",
+        "Genres,ProductionYear,Studios,Tags,UserData",
+        page_size=500,
+    )
+    all_episodes = client.get_all_items(
+        uid_nodash,
+        "Episode",
+        "SeriesId,SeriesName,SeasonId,ParentIndexNumber,IndexNumber,Genres,Studios",
+        page_size=2000,
+    )
+
+    all_series_by_id = {str(s["Id"]): s for s in all_series}
+    eps_by_series_id: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    series_ep_genres: dict[str, set[str]] = defaultdict(set)
+    series_ep_studios: dict[str, set[str]] = defaultdict(set)
+    for ep in all_episodes:
+        sid = str(ep.get("SeriesId") or "")
+        if not sid:
+            continue
+        eps_by_series_id[sid].append(ep)
+        for g in ep.get("Genres") or []:
+            series_ep_genres[sid].add(str(g))
+        for st in studio_names(ep):
+            series_ep_studios[sid].add(st)
+
+    series_ids_with_episodes = {sid for sid in eps_by_series_id if sid in all_series_by_id}
+    series_name_counts = Counter(str(s.get("Name", "")).lower() for s in all_series)
 
     series_candidates: list[tuple[dict[str, Any], list[dict[str, Any]], list[str]]] = []
     for s in all_series:
+        sid = str(s["Id"])
         sname = s.get("Name", "")
-        if series_name_counts[sname] != 1 or not is_safe_name(sname):
+        if series_name_counts[sname.lower()] != 1 or not is_safe_name(sname):
             continue
-        _, ep_res = client.request(
-            f"/emby/Users/{uid_nodash}/Items?ParentId={s['Id']}&IncludeItemTypes=Episode&Recursive=true"
-            "&IsMissing=false&IsVirtualUnofficial=false&Fields=ParentIndexNumber,IndexNumber,SeriesName,SeriesId&Limit=200"
-        )
-        eps = [e for e in ep_res.get("Items", []) if not e.get("IsVirtualItem") and e.get("LocationType") != "Virtual"]
-        if not eps:
+        eps = eps_by_series_id.get(sid, [])
+        if not (2 <= len(eps) <= 40):
             continue
-        # Skip merged multi-folder series whose episodes report multiple SeriesId values.
-        ep_series_ids = {str(e.get("SeriesId")) for e in eps if e.get("SeriesId")}
-        if len(ep_series_ids) > 1:
-            continue
+        # Ensure episodes do not span merged series IDs under the same name.
         season_ids = sorted({str(e["SeasonId"]) for e in eps if e.get("SeasonId")})
-        if season_ids and 2 <= len(eps) <= 40:
+        if season_ids:
             series_candidates.append((s, eps, season_ids))
-        if len(series_candidates) >= 10:
-            break
 
     series_candidates.sort(
         key=lambda tup: (
+            1 if not (tup[0].get("UserData") or {}).get("IsFavorite") else 0,
             1 if tup[0].get("Genres") else 0,
+            1 if studio_names(tup[0]) else 0,
             1 if len(tup[2]) >= 2 else 0,
             -abs(len(tup[1]) - 10),
         ),
         reverse=True,
     )
-    assert len(series_candidates) >= 2, f"Need at least 2 unique series with 2..40 episodes, found {len(series_candidates)}"
+    assert len(series_candidates) >= 2, (
+        f"Need at least 2 unique series with 2..40 episodes, found {len(series_candidates)}"
+    )
     s1, s1_eps, s1_seasons = series_candidates[0]
     s2_tup = next((c for c in series_candidates[1:] if c[0]["Name"] != s1["Name"]), None)
     assert s2_tup is not None, "Could not select a second distinct series"
@@ -335,25 +470,39 @@ def discover_fixtures(client: EmbyClient, preferred_user_id: str | None = None) 
         if series_genre:
             break
 
-    # Fetch movies to count duplicate names before choosing unique fixtures.
-    _, mov_res = client.request(
-        f"/emby/Users/{uid_nodash}/Items?IncludeItemTypes=Movie&Recursive=true&Fields=Genres,ProductionYear,UserData&Limit=500",
-        timeout=60,
-    )
-    total_movies = int(mov_res.get("TotalRecordCount", 0))
-    all_movies = mov_res.get("Items", [])
-    movie_name_counts = Counter(m.get("Name", "") for m in all_movies)
+    series_studio = ""
+    for sid in series_ids_with_episodes:
+        s_obj = all_series_by_id[sid]
+        for st in studio_names(s_obj):
+            if is_safe_name(st):
+                series_studio = st
+                break
+        if series_studio:
+            break
+
+    movie_name_counts = Counter(str(m.get("Name", "")).lower() for m in all_movies)
     movies = [
         m
         for m in all_movies
-        if m.get("ProductionYear") and movie_name_counts[m.get("Name", "")] == 1 and is_safe_name(m.get("Name", ""))
+        if m.get("ProductionYear")
+        and movie_name_counts[str(m.get("Name", "")).lower()] == 1
+        and is_safe_name(m.get("Name", ""))
     ]
     movies_with_genre = [m for m in movies if any(is_safe_name(g) for g in (m.get("Genres") or []))]
     pool = movies_with_genre if len(movies_with_genre) >= 2 else movies
     assert len(pool) >= 2, f"Need at least 2 unique movies with ProductionYear, found {len(pool)}"
 
-    # Prefer non-favorite movie for movie1 and unplayed movie for movie2.
-    m1_sorted = sorted(pool, key=lambda m: (1 if not (m.get("UserData") or {}).get("IsFavorite") else 0), reverse=True)
+    # Prefer a non-favorite movie with rich metadata for movie1, and an unplayed movie for movie2.
+    m1_sorted = sorted(
+        pool,
+        key=lambda m: (
+            1 if not (m.get("UserData") or {}).get("IsFavorite") else 0,
+            1 if (m.get("ProviderIds") or {}).get("Tmdb") else 0,
+            1 if m.get("Path") else 0,
+            1 if studio_names(m) else 0,
+        ),
+        reverse=True,
+    )
     m1 = m1_sorted[0]
     m2_pool = [m for m in pool if m["Id"] != m1["Id"] and m["Name"] != m1["Name"]]
     assert m2_pool, "Could not select a second distinct movie"
@@ -364,22 +513,48 @@ def discover_fixtures(client: EmbyClient, preferred_user_id: str | None = None) 
     if not movie_genre:
         movie_genre = next((g for g in (m2.get("Genres") or []) if is_safe_name(g)), "")
 
+    movie_studio = next((st for st in studio_names(m1) if is_safe_name(st)), "")
+    if not movie_studio:
+        for mv in all_movies:
+            st = next((x for x in studio_names(mv) if is_safe_name(x)), "")
+            if st:
+                movie_studio = st
+                break
+
+    movie_director = next((d for d in director_names(m1) if is_safe_name(d)), "")
+    if not movie_director:
+        for mv in all_movies:
+            d = next((x for x in director_names(mv) if is_safe_name(x)), "")
+            if d:
+                movie_director = d
+                break
+
     return LibraryFixtures(
         user_id_nodash=uid_nodash,
         user_id_dash=uid_dash,
         user_name=chosen.get("Name", uid_nodash),
+        all_movies=all_movies,
+        all_series_by_id=all_series_by_id,
+        series_ids_with_episodes=series_ids_with_episodes,
+        series_episode_genres=dict(series_ep_genres),
+        series_episode_studios=dict(series_ep_studios),
         series1=s1,
-        series1_episode_count=len(s1_eps),
+        series1_orig_favorite=bool((s1.get("UserData") or {}).get("IsFavorite")),
+        series1_episodes=s1_eps,
+        series1_episode_ids={str(e["Id"]) for e in s1_eps},
         series1_season_ids=s1_seasons,
         series2=s2,
-        series2_episode_count=len(s2_eps),
+        series2_episode_ids={str(e["Id"]) for e in s2_eps},
         movie1=m1,
         movie1_orig_favorite=bool((m1.get("UserData") or {}).get("IsFavorite")),
         movie2=m2,
         movie2_orig_played=bool((m2.get("UserData") or {}).get("Played")),
         series_genre=series_genre,
         movie_genre=movie_genre,
-        total_movies=total_movies,
+        movie_studio=movie_studio,
+        series_studio=series_studio,
+        movie_director=movie_director,
+        total_movies=len(all_movies),
     )
 
 
@@ -443,7 +618,9 @@ class SmartPlaylistE2ERunner:
         self.created_sp_dtos: dict[str, dict[str, Any]] = {}
         self.created_emby_item_ids: set[str] = set()
         self.favorite_restore_needed = False
+        self.series_favorite_restore_needed = False
         self.played_restore_needed = False
+        self.tags_to_remove: list[tuple[str, str]] = []
         self.cleanup_warnings: list[str] = []
         self.emby48_delete_needs_user_token = False
         self.run_tag = f"{spec.label}_{uuid.uuid4().hex[:6]}"
@@ -481,12 +658,45 @@ class SmartPlaylistE2ERunner:
                 if cur_status.startswith("Error"):
                     raise AssertionError(f"SmartPlaylist {sp_id} execution errored: {cur_status}")
                 return cur
-            # Fail fast if SmartPlaylistUpdater wrote an Error status without incrementing SyncCount.
             if cur_status.startswith("Error") and cur_status != prev_status:
                 raise AssertionError(f"SmartPlaylist {sp_id} execution failed: {cur_status}")
         raise AssertionError(
             f"SmartPlaylist {sp_id} did not advance SyncCount (stuck at {prev_sync}, status={cur.get('Status')})"
         )
+
+    def create_and_run_manual(
+        self,
+        suffix: str,
+        rules_tree: list[dict[str, Any]],
+        *,
+        smart_type: str = "Collection",
+        collection_mode: str = "Item",
+        limit: dict[str, Any] | None = None,
+        new_item_order: dict[str, Any] | None = None,
+        source_type: str = "Media Items",
+        source: dict[str, Any] | None = None,
+        timeout: int = 45,
+    ) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
+        assert self.fx is not None
+        sp_id = str(uuid.uuid4())
+        self.save_sp(
+            build_smartplaylist_dto(
+                sp_id=sp_id,
+                name=f"{PREFIX}{suffix}_{self.run_tag}",
+                user_id_nodash=self.fx.user_id_nodash,
+                rules_tree=rules_tree,
+                smart_type=smart_type,
+                collection_mode=collection_mode,
+                update_type="Manual",
+                limit=limit,
+                new_item_order=new_item_order,
+                source_type=source_type,
+                source=source,
+            )
+        )
+        res = self.execute_and_wait(sp_id, timeout=timeout)
+        ch = self.get_children(res["InternalId"])
+        return sp_id, res, ch
 
     def get_children(
         self,
@@ -538,6 +748,22 @@ class SmartPlaylistE2ERunner:
         method = "POST" if played else "DELETE"
         self.client.request(f"/emby/Users/{self.fx.user_id_nodash}/PlayedItems/{item_id}", method=method)
 
+    def add_tag(self, item_id: str, tag_name: str) -> None:
+        # Record rollback tracking before mutation so timed-out requests still clean up.
+        self.tags_to_remove.append((item_id, tag_name))
+        self.client.request(
+            f"/emby/Items/{item_id}/Tags/Add",
+            method="POST",
+            body={"Tags": [{"Name": tag_name}]},
+        )
+
+    def remove_tag(self, item_id: str, tag_name: str) -> None:
+        self.client.request(
+            f"/emby/Items/{item_id}/Tags/Delete",
+            method="POST",
+            body={"Tags": [{"Name": tag_name}]},
+        )
+
     def run_case(self, name: str, fn) -> Any:
         t0 = time.monotonic()
         try:
@@ -584,18 +810,30 @@ class SmartPlaylistE2ERunner:
             except Exception as exc:
                 self.cleanup_warnings.append(f"disable {sp_id}: {exc}")
 
-        # 2. Restore mutated user data (Favorite on movie1, Played on movie2).
+        # 2. Restore mutated user data and temporary item tags.
         if self.fx and self.favorite_restore_needed:
             try:
                 self.set_favorite(self.fx.movie1["Id"], self.fx.movie1_orig_favorite)
             except Exception as exc:
-                self.cleanup_warnings.append(f"restore favorite: {exc}")
+                self.cleanup_warnings.append(f"restore movie1 favorite: {exc}")
+
+        if self.fx and self.series_favorite_restore_needed:
+            try:
+                self.set_favorite(self.fx.series1["Id"], self.fx.series1_orig_favorite)
+            except Exception as exc:
+                self.cleanup_warnings.append(f"restore series1 favorite: {exc}")
 
         if self.fx and self.played_restore_needed:
             try:
                 self.set_played(self.fx.movie2["Id"], self.fx.movie2_orig_played)
             except Exception as exc:
-                self.cleanup_warnings.append(f"restore played: {exc}")
+                self.cleanup_warnings.append(f"restore movie2 played: {exc}")
+
+        for item_id, tag_name in reversed(self.tags_to_remove):
+            try:
+                self.remove_tag(item_id, tag_name)
+            except Exception as exc:
+                self.cleanup_warnings.append(f"remove tag {tag_name} on {item_id}: {exc}")
 
         # 3. If a user token is available, call plugin DELETE API to evict cache + delete folder.
         if self.client.user_token:
@@ -625,7 +863,6 @@ class SmartPlaylistE2ERunner:
             use_utok = bool(self.client.user_token)
             batch_failed = False
             try:
-                # Batch DELETE avoids per-BoxSet cache rebuild latency on Emby 4.9/4.10.
                 self.client.request(
                     f"/emby/Items?Ids={','.join(sorted_ids)}",
                     method="DELETE",
@@ -639,7 +876,6 @@ class SmartPlaylistE2ERunner:
                 except Exception:
                     pass
                 if exc.code == 400 and not use_utok and "Parameter 'user'" in html.unescape(err_body):
-                    # Emby 4.8 DeleteItems requires a logged-in user session token.
                     self.emby48_delete_needs_user_token = True
                 else:
                     batch_failed = True
@@ -647,7 +883,6 @@ class SmartPlaylistE2ERunner:
                 batch_failed = True
 
             if batch_failed:
-                # Fallback to single-item deletes so one missing ID or batch error does not skip the rest.
                 for iid in sorted_ids:
                     try:
                         self.client.request(
@@ -694,11 +929,12 @@ class SmartPlaylistE2ERunner:
     # --- Test Suite ---
 
     def run_all(self) -> TargetReport:
+        temp_tag_name = f"{PREFIX}tag_{self.run_tag}"
         try:
             sys_info = self.client.wait_ready()
             self.report.emby_version = str(sys_info.get("Version", ""))
 
-            # Test 01: Plugin load state and embedded JS/HTML resources
+            # Test 01: Plugin load state and embedded AMD JS/HTML resources
             def t01():
                 if self.spec.expected_version:
                     assert self.report.emby_version == self.spec.expected_version, (
@@ -713,19 +949,24 @@ class SmartPlaylistE2ERunner:
                 assert js_st == 200 and isinstance(js_bytes, bytes) and len(js_bytes) > 100_000, (
                     f"Invalid embedded JS: status={js_st}, size={len(js_bytes) if isinstance(js_bytes, bytes) else 0}"
                 )
-                assert b"__smartPlaylistRoots" in js_bytes, "Embedded JS missing __smartPlaylistRoots fix"
+                assert js_bytes.lstrip().startswith(b"define("), (
+                    "Embedded JS must export an AMD module (define(...)) for Emby 4.9/4.10/4.11 viewmanager.js"
+                )
+                for marker in (b"__smartPlaylistRoots", b"viewshow", b"destroy"):
+                    assert marker in js_bytes, f"Embedded JS missing controller symbol {marker!r}"
                 html_st, html_bytes = self.client.request(f"/web/configurationpage?name=smartplaylist.{ver}.html")
                 assert html_st == 200 and f"smartplaylist.{ver}.js".encode("utf-8") in html_bytes, (
                     "Embedded HTML missing matching data-controller JS reference"
                 )
-                return f"Emby {self.report.emby_version}, plugin {ver}, js={len(js_bytes)}B"
+                assert b"<<div" not in html_bytes, "Embedded HTML contains malformed <<div markup"
+                return f"Emby {self.report.emby_version}, plugin {ver}, AMD js={len(js_bytes)}B"
 
             self.run_case("01_plugin_and_embedded_ui", t01)
 
             self.fx = discover_fixtures(self.client, self.preferred_user_id)
             fx = self.fx
 
-            # Test 02: Explain rules API (also exercises Emby 4.8/4.9/4.10 Getter stream/codec ABI)
+            # Test 02: Explain rules API (also exercises Emby 4.8-4.11 Getter stream/codec ABI)
             def t02():
                 rules = compile_rules_tree(
                     make_group(
@@ -748,7 +989,7 @@ class SmartPlaylistE2ERunner:
                 )
                 _, resp = self.client.request("/emby/smartplaylist/explain_rules", method="POST", body=dto)
                 assert isinstance(resp, dict) and resp.get("Success"), f"explain_rules failed: {resp}"
-                return f"WHERE tree + 4 stream/codec Getter ABI checks passed"
+                return "WHERE tree + 4 stream/codec Getter ABI checks passed"
 
             self.run_case("02_explain_rules_api", t02)
 
@@ -766,6 +1007,8 @@ class SmartPlaylistE2ERunner:
             live_season_sp_id = str(uuid.uuid4())
             live_item_sp_id = str(uuid.uuid4())
             live_stale_pl_sp_id = str(uuid.uuid4())
+            live_scoped_chain_sp_id = str(uuid.uuid4())
+            live_fav_sp_id = str(uuid.uuid4())
 
             # Test 03: CollectionMode=Series, PlaylistInfoService count, and idempotency
             def t03():
@@ -784,16 +1027,14 @@ class SmartPlaylistE2ERunner:
                 children = self.get_children(r2["InternalId"])
                 types = sorted({c.get("Type") for c in children})
                 assert types == ["Series"], f"Expected ['Series'], got {types}"
-                assert len(children) == 1 and str(children[0]["Id"]) == str(fx.series1["Id"]), (
-                    f"Expected Series1 {fx.series1['Name']}, got {[c['Name'] for c in children]}"
-                )
+                assert_exact_ids("CollectionMode=Series", {str(c["Id"]) for c in children}, {str(fx.series1["Id"])})
                 assert len(r2.get("Items") or []) == 1, f"Info API Items should be 1 Series, got {len(r2.get('Items') or [])}"
                 assert "Removed: 0 Added: 0" in str(r2.get("Status")), f"2nd run not idempotent: {r2.get('Status')}"
                 return f"Series={fx.series1['Name']}, run1={r1['Status']}, run2={r2['Status']}"
 
             self.run_case("03_collection_mode_series_and_idempotency", t03)
 
-            # Test 04: CollectionMode=Season
+            # Test 04: CollectionMode=Season exact-set check
             def t04():
                 dto = build_smartplaylist_dto(
                     sp_id=live_season_sp_id,
@@ -810,15 +1051,13 @@ class SmartPlaylistE2ERunner:
                 children = self.get_children(r2["InternalId"])
                 types = sorted({c.get("Type") for c in children})
                 assert types == ["Season"], f"Expected ['Season'], got {types}"
-                assert len(children) == len(fx.series1_season_ids), (
-                    f"Expected {len(fx.series1_season_ids)} seasons, got {len(children)}"
-                )
+                assert_exact_ids("CollectionMode=Season", {str(c["Id"]) for c in children}, set(fx.series1_season_ids))
                 assert "Removed: 0 Added: 0" in str(r2.get("Status")), f"2nd run not idempotent: {r2.get('Status')}"
-                return f"seasons={len(children)}, status={r2['Status']}"
+                return f"seasons={len(children)} exact IDs, status={r2['Status']}"
 
             self.run_case("04_collection_mode_season", t04)
 
-            # Test 05: CollectionMode=Item (Episodes)
+            # Test 05: CollectionMode=Item (Episodes) exact-set check
             def t05():
                 dto = build_smartplaylist_dto(
                     sp_id=live_item_sp_id,
@@ -835,11 +1074,9 @@ class SmartPlaylistE2ERunner:
                 children = self.get_children(r2["InternalId"])
                 types = sorted({c.get("Type") for c in children})
                 assert types == ["Episode"], f"Expected ['Episode'], got {types}"
-                assert len(children) == fx.series1_episode_count, (
-                    f"Expected {fx.series1_episode_count} episodes, got {len(children)}"
-                )
+                assert_exact_ids("CollectionMode=Item", {str(c["Id"]) for c in children}, fx.series1_episode_ids)
                 assert "Removed: 0 Added: 0" in str(r2.get("Status")), f"2nd run not idempotent: {r2.get('Status')}"
-                return f"episodes={len(children)}, status={r2['Status']}"
+                return f"episodes={len(children)} exact IDs, status={r2['Status']}"
 
             self.run_case("05_collection_mode_item_episodes", t05)
 
@@ -848,14 +1085,14 @@ class SmartPlaylistE2ERunner:
                 sp_id = str(uuid.uuid4())
                 name = f"{PREFIX}col_switch_{self.run_tag}"
                 transitions = [
-                    ("Item", ["Episode"], fx.series1_episode_count),
-                    ("Season", ["Season"], len(fx.series1_season_ids)),
-                    ("Series", ["Series"], 1),
-                    ("Item", ["Episode"], fx.series1_episode_count),
+                    ("Item", ["Episode"], fx.series1_episode_ids),
+                    ("Season", ["Season"], set(fx.series1_season_ids)),
+                    ("Series", ["Series"], {str(fx.series1["Id"])}),
+                    ("Item", ["Episode"], fx.series1_episode_ids),
                 ]
                 orig_internal = 0
                 cur_sync = 0
-                for mode, exp_types, exp_cnt in transitions:
+                for mode, exp_types, exp_ids in transitions:
                     dto = build_smartplaylist_dto(
                         sp_id=sp_id,
                         name=name,
@@ -879,10 +1116,9 @@ class SmartPlaylistE2ERunner:
                     cur_sync = int(res["SyncCount"])
                     ch = self.get_children(got_internal)
                     got_types = sorted({c.get("Type") for c in ch})
-                    assert got_types == exp_types and len(ch) == exp_cnt, (
-                        f"Mode={mode}: expected {exp_types} x {exp_cnt}, got {got_types} x {len(ch)}"
-                    )
-                return f"in-place BoxSet {orig_internal}: Item->Season->Series->Item verified"
+                    assert got_types == exp_types, f"Mode={mode}: expected types {exp_types}, got {got_types}"
+                    assert_exact_ids(f"Mode={mode}", {str(c["Id"]) for c in ch}, exp_ids)
+                return f"in-place BoxSet {orig_internal}: Item->Season->Series->Item exact IDs"
 
             self.run_case("06_collection_mode_switching_cleanup", t06)
 
@@ -902,15 +1138,14 @@ class SmartPlaylistE2ERunner:
                 r2 = self.execute_and_wait(live_stale_pl_sp_id)
                 r3 = self.execute_and_wait(live_stale_pl_sp_id)
                 ch3 = self.get_children(r3["InternalId"])
-                assert len(ch3) == fx.series1_episode_count, (
-                    f"Expected {fx.series1_episode_count} episodes (0 dupes), got {len(ch3)}"
+                assert len(ch3) == len(fx.series1_episode_ids), (
+                    f"Expected {len(fx.series1_episode_ids)} episodes (0 dupes), got {len(ch3)}"
                 )
-                assert all(c.get("Type") == "Episode" and str(c.get("SeriesId")) == str(fx.series1["Id"]) for c in ch3)
+                assert_exact_ids("Stale Playlist S1", {str(c["Id"]) for c in ch3}, fx.series1_episode_ids)
                 assert "Removed: 0 Added: 0" in str(r2.get("Status")) and "Removed: 0 Added: 0" in str(r3.get("Status")), (
                     f"Stale-mode playlist not idempotent: r2={r2.get('Status')}, r3={r3.get('Status')}"
                 )
 
-                # Switch rule to Series2 and verify actual member identity changed.
                 s2_rules = compile_rules_tree(
                     make_group(
                         "All",
@@ -934,19 +1169,8 @@ class SmartPlaylistE2ERunner:
                 self.save_sp(dto_s2)
                 r_sw = self.execute_and_wait(live_stale_pl_sp_id)
                 ch_sw = self.get_children(r_sw["InternalId"])
-                assert len(ch_sw) == fx.series2_episode_count, (
-                    f"After rule switch, expected {fx.series2_episode_count}, got {len(ch_sw)}"
-                )
-                assert all(
-                    c.get("Type") == "Episode"
-                    and (
-                        str(c.get("SeriesId")) == str(fx.series2["Id"])
-                        or str(c.get("SeriesName")) == str(fx.series2["Name"])
-                    )
-                    for c in ch_sw
-                ), "Playlist still contains non-Series2 items after rule switch"
+                assert_exact_ids("Stale Playlist S2", {str(c["Id"]) for c in ch_sw}, fx.series2_episode_ids)
 
-                # Switch back to Series1 for Live test.
                 dto_back = build_smartplaylist_dto(
                     sp_id=live_stale_pl_sp_id,
                     name=f"{PREFIX}pl_stale_{self.run_tag}",
@@ -961,190 +1185,392 @@ class SmartPlaylistE2ERunner:
                 self.save_sp(dto_back)
                 r_back = self.execute_and_wait(live_stale_pl_sp_id)
                 ch_back = self.get_children(r_back["InternalId"])
-                assert len(ch_back) == fx.series1_episode_count
-                return f"3x idempotent ({fx.series1_episode_count} eps) + rule switch ({fx.series2_episode_count} eps) verified"
+                assert_exact_ids("Stale Playlist S1 restore", {str(c["Id"]) for c in ch_back}, fx.series1_episode_ids)
+                return f"3x idempotent ({len(fx.series1_episode_ids)} eps) + rule switch ({len(fx.series2_episode_ids)} eps)"
 
             self.run_case("07_playlist_stale_collection_mode_regression", t07)
 
-            # Test 08: Movie Year exact match and range filter (paginated)
+            # Test 08: Movie Year exact-set oracle (is, is in the range, is greater than, is less than)
             def t08():
+                years = sorted({int(m["ProductionYear"]) for m in fx.all_movies if m.get("ProductionYear")})
                 y = int(fx.movie1["ProductionYear"])
-                sp_a = str(uuid.uuid4())
-                self.save_sp(
-                    build_smartplaylist_dto(
-                        sp_id=sp_a,
-                        name=f"{PREFIX}year_is_{self.run_tag}",
-                        user_id_nodash=fx.user_id_nodash,
-                        rules_tree=compile_rules_tree(
-                            make_group(
-                                "All",
-                                [
-                                    make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
-                                    make_rule("Year", "is", "number", val_number(y)),
-                                ],
-                            )
-                        ),
-                        update_type="Manual",
-                    )
+                pivot = years[len(years) // 2]
+
+                # Year is y
+                exp_eq = {str(m["Id"]) for m in fx.all_movies if m.get("ProductionYear") == y}
+                _, _, ch_eq = self.create_and_run_manual(
+                    "year_is",
+                    compile_rules_tree(
+                        make_group(
+                            "All",
+                            [
+                                make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                make_rule("Year", "is", "number", val_number(y)),
+                            ],
+                        )
+                    ),
                 )
-                ra = self.execute_and_wait(sp_a)
-                ch_a = self.get_children(ra["InternalId"])
-                assert any(str(c["Id"]) == str(fx.movie1["Id"]) for c in ch_a), f"Movie1 missing from Year=={y}"
-                assert all(c.get("Type") == "Movie" and int(c.get("ProductionYear") or 0) == y for c in ch_a), (
-                    f"Year=={y} returned non-matching item"
+                assert_exact_ids(f"Year=={y}", {str(c["Id"]) for c in ch_eq}, exp_eq)
+
+                # Year is in the range [y-1, y]
+                exp_rng = {
+                    str(m["Id"])
+                    for m in fx.all_movies
+                    if m.get("ProductionYear") is not None and (y - 1) <= int(m["ProductionYear"]) <= y
+                }
+                _, _, ch_rng = self.create_and_run_manual(
+                    "year_rng",
+                    compile_rules_tree(
+                        make_group(
+                            "All",
+                            [
+                                make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                make_rule("Year", "is in the range", "numberRange", val_number_range(y - 1, y)),
+                            ],
+                        )
+                    ),
+                )
+                assert_exact_ids(f"Year in [{y-1},{y}]", {str(c["Id"]) for c in ch_rng}, exp_rng)
+
+                # Year is greater than pivot
+                exp_gt = {
+                    str(m["Id"])
+                    for m in fx.all_movies
+                    if m.get("ProductionYear") is not None and int(m["ProductionYear"]) > pivot
+                }
+                _, _, ch_gt = self.create_and_run_manual(
+                    "year_gt",
+                    compile_rules_tree(
+                        make_group(
+                            "All",
+                            [
+                                make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                make_rule("Year", "is greater than", "number", val_number(pivot)),
+                            ],
+                        )
+                    ),
+                )
+                assert_exact_ids(f"Year>{pivot}", {str(c["Id"]) for c in ch_gt}, exp_gt)
+
+                # Year is less than pivot
+                exp_lt = {
+                    str(m["Id"])
+                    for m in fx.all_movies
+                    if m.get("ProductionYear") is not None and int(m["ProductionYear"]) < pivot
+                }
+                _, _, ch_lt = self.create_and_run_manual(
+                    "year_lt",
+                    compile_rules_tree(
+                        make_group(
+                            "All",
+                            [
+                                make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                make_rule("Year", "is less than", "number", val_number(pivot)),
+                            ],
+                        )
+                    ),
+                )
+                assert_exact_ids(f"Year<{pivot}", {str(c["Id"]) for c in ch_lt}, exp_lt)
+
+                return (
+                    f"exact sets: =={y} ({len(exp_eq)}), [{y-1}..{y}] ({len(exp_rng)}), "
+                    f">{pivot} ({len(exp_gt)}), <{pivot} ({len(exp_lt)})"
                 )
 
-                sp_b = str(uuid.uuid4())
-                self.save_sp(
-                    build_smartplaylist_dto(
-                        sp_id=sp_b,
-                        name=f"{PREFIX}year_rng_{self.run_tag}",
-                        user_id_nodash=fx.user_id_nodash,
-                        rules_tree=compile_rules_tree(
-                            make_group(
-                                "All",
-                                [
-                                    make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
-                                    make_rule("Year", "is in the range", "numberRange", val_number_range(y - 1, y)),
-                                ],
-                            )
-                        ),
-                        update_type="Manual",
-                    )
-                )
-                rb = self.execute_and_wait(sp_b)
-                ch_b = self.get_children(rb["InternalId"])
-                assert len(ch_b) >= len(ch_a), f"Range [{y-1},{y}] count {len(ch_b)} < Year=={y} count {len(ch_a)}"
-                assert all(y - 1 <= int(c.get("ProductionYear") or 0) <= y for c in ch_b), (
-                    f"Range [{y-1},{y}] returned out-of-range year"
-                )
-                return f"year=={y}: {len(ch_a)} movies, range[{y-1}..{y}]: {len(ch_b)} movies"
+            self.run_case("08_movie_year_exact_range_and_comparisons_oracle", t08)
 
-            self.run_case("08_movie_year_and_range_filters", t08)
-
-            # Test 09: String operators (Movie Name exact match and Regex match)
+            # Test 09: String and regex operators exact-set oracle
             def t09():
                 m1_name = fx.movie1["Name"]
-                sp_a = str(uuid.uuid4())
-                self.save_sp(
-                    build_smartplaylist_dto(
-                        sp_id=sp_a,
-                        name=f"{PREFIX}str_exact_{self.run_tag}",
-                        user_id_nodash=fx.user_id_nodash,
-                        rules_tree=compile_rules_tree(
-                            make_group(
-                                "All",
-                                [
-                                    make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
-                                    make_rule("Movie Name", "is", "string", val_string(m1_name)),
-                                ],
-                            )
-                        ),
-                        update_type="Manual",
-                    )
-                )
-                ra = self.execute_and_wait(sp_a)
-                ch_a = self.get_children(ra["InternalId"])
-                assert len(ch_a) == 1 and str(ch_a[0]["Id"]) == str(fx.movie1["Id"])
+                prefix = m1_name[:2]
+                suffix = m1_name[-2:]
+                substr = m1_name[1:-1] if len(m1_name) >= 4 else m1_name[:2]
 
-                sp_b = str(uuid.uuid4())
+                # Movie Name is
+                exp_exact = {str(m["Id"]) for m in fx.all_movies if str(m.get("Name", "")).lower() == m1_name.lower()}
+                _, _, ch_exact = self.create_and_run_manual(
+                    "str_exact",
+                    compile_rules_tree(
+                        make_group(
+                            "All",
+                            [
+                                make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                make_rule("Movie Name", "is", "string", val_string(m1_name)),
+                            ],
+                        )
+                    ),
+                )
+                assert_exact_ids("Movie Name is", {str(c["Id"]) for c in ch_exact}, exp_exact)
+
+                # Name starts with
+                exp_sw = {str(m["Id"]) for m in fx.all_movies if str(m.get("Name", "")).lower().startswith(prefix.lower())}
+                _, _, ch_sw = self.create_and_run_manual(
+                    "str_sw",
+                    compile_rules_tree(
+                        make_group(
+                            "All",
+                            [
+                                make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                make_rule("Name", "starts with", "string", val_string(prefix)),
+                            ],
+                        )
+                    ),
+                )
+                assert_exact_ids(f"Name starts with '{prefix}'", {str(c["Id"]) for c in ch_sw}, exp_sw)
+
+                # Name ends with
+                exp_ew = {str(m["Id"]) for m in fx.all_movies if str(m.get("Name", "")).lower().endswith(suffix.lower())}
+                _, _, ch_ew = self.create_and_run_manual(
+                    "str_ew",
+                    compile_rules_tree(
+                        make_group(
+                            "All",
+                            [
+                                make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                make_rule("Name", "ends with", "string", val_string(suffix)),
+                            ],
+                        )
+                    ),
+                )
+                assert_exact_ids(f"Name ends with '{suffix}'", {str(c["Id"]) for c in ch_ew}, exp_ew)
+
+                # Name contains
+                exp_ct = {str(m["Id"]) for m in fx.all_movies if substr.lower() in str(m.get("Name", "")).lower()}
+                _, _, ch_ct = self.create_and_run_manual(
+                    "str_ct",
+                    compile_rules_tree(
+                        make_group(
+                            "All",
+                            [
+                                make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                make_rule("Name", "contains", "string", val_string(substr)),
+                            ],
+                        )
+                    ),
+                )
+                assert_exact_ids(f"Name contains '{substr}'", {str(c["Id"]) for c in ch_ct}, exp_ct)
+
+                # Regex match and regex no match (scoped to {movie1, movie2})
                 pat = f"^{re.escape(m1_name)}$"
-                self.save_sp(
-                    build_smartplaylist_dto(
-                        sp_id=sp_b,
-                        name=f"{PREFIX}str_regex_{self.run_tag}",
-                        user_id_nodash=fx.user_id_nodash,
-                        rules_tree=compile_rules_tree(
-                            make_group(
-                                "All",
-                                [
-                                    make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
-                                    make_rule("Name", "regular expression (match)", "regex", val_regex(pat, False)),
-                                ],
-                            )
-                        ),
-                        update_type="Manual",
-                    )
+                _, _, ch_rx = self.create_and_run_manual(
+                    "str_rx",
+                    compile_rules_tree(
+                        make_group(
+                            "All",
+                            [
+                                make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                make_rule("Name", "regular expression (match)", "regex", val_regex(pat, False)),
+                            ],
+                        )
+                    ),
                 )
-                rb = self.execute_and_wait(sp_b)
-                ch_b = self.get_children(rb["InternalId"])
-                assert any(str(c["Id"]) == str(fx.movie1["Id"]) for c in ch_b), f"Regex {pat} missed Movie1"
-                return f"exact={len(ch_a)}, regex={len(ch_b)} for '{m1_name}'"
+                assert_exact_ids("Name regex match", {str(c["Id"]) for c in ch_rx}, exp_exact)
 
-            self.run_case("09_string_and_regex_filters", t09)
+                _, _, ch_rx_no = self.create_and_run_manual(
+                    "str_rx_no",
+                    compile_rules_tree(
+                        make_group(
+                            "All",
+                            [
+                                make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                make_group(
+                                    "Any",
+                                    [
+                                        make_rule("Movie Name", "is", "string", val_string(m1_name)),
+                                        make_rule("Movie Name", "is", "string", val_string(fx.movie2["Name"])),
+                                    ],
+                                ),
+                                make_rule("Name", "regular expression (no match)", "regex", val_regex(pat, False)),
+                            ],
+                        )
+                    ),
+                )
+                assert_exact_ids("Name regex no match", {str(c["Id"]) for c in ch_rx_no}, {str(fx.movie2["Id"])})
 
-            # Test 10: Genre (Tree Crawl) on TV Series and Genre on Movies
+                return (
+                    f"exact={len(exp_exact)}, startsWith={len(exp_sw)}, endsWith={len(exp_ew)}, "
+                    f"contains={len(exp_ct)}, regexMatch={len(exp_exact)}, regexNoMatch=1"
+                )
+
+            self.run_case("09_string_and_regex_operators_oracle", t09)
+
+            # Test 10: Genre (is / is not) on Movies and Genre (Tree Crawl) on TV Series
             def t10():
                 details = []
                 assert fx.series_genre or fx.movie_genre, "Library has no safe genre metadata to verify"
-                if fx.series_genre:
-                    sp_s = str(uuid.uuid4())
-                    self.save_sp(
-                        build_smartplaylist_dto(
-                            sp_id=sp_s,
-                            name=f"{PREFIX}genre_tv_{self.run_tag}",
-                            user_id_nodash=fx.user_id_nodash,
-                            rules_tree=compile_rules_tree(
-                                make_group(
-                                    "All",
-                                    [
-                                        make_rule("Media Type", "is", "listMapValue", val_list_map("Episode")),
-                                        make_rule("Genre (Tree Crawl)", "contains", "string", val_string(fx.series_genre)),
-                                    ],
-                                )
-                            ),
-                            smart_type="Collection",
-                            collection_mode="Series",
-                            update_type="Manual",
-                        )
-                    )
-                    rs = self.execute_and_wait(sp_s)
-                    ch_s = self.get_children(rs["InternalId"])
-                    assert len(ch_s) >= 1, f"Genre (Tree Crawl) '{fx.series_genre}' matched 0 series"
-                    assert all(c.get("Type") == "Series" for c in ch_s)
-                    assert all(
-                        any(fx.series_genre.lower() in g.lower() for g in (c.get("Genres") or []))
-                        for c in ch_s
-                    ), f"Series missing genre '{fx.series_genre}'"
-                    details.append(f"tv_genre({fx.series_genre})={len(ch_s)}")
                 if fx.movie_genre:
-                    sp_m = str(uuid.uuid4())
-                    self.save_sp(
-                        build_smartplaylist_dto(
-                            sp_id=sp_m,
-                            name=f"{PREFIX}genre_mv_{self.run_tag}",
-                            user_id_nodash=fx.user_id_nodash,
-                            rules_tree=compile_rules_tree(
-                                make_group(
-                                    "All",
-                                    [
-                                        make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
-                                        make_rule("Genre", "contains", "string", val_string(fx.movie_genre)),
-                                    ],
-                                )
-                            ),
-                            smart_type="Collection",
-                            collection_mode="Item",
-                            update_type="Manual",
-                        )
+                    mg = fx.movie_genre.lower()
+                    exp_is = {
+                        str(m["Id"])
+                        for m in fx.all_movies
+                        if any(str(g).lower() == mg for g in (m.get("Genres") or []))
+                    }
+                    _, _, ch_is = self.create_and_run_manual(
+                        "genre_mv_is",
+                        compile_rules_tree(
+                            make_group(
+                                "All",
+                                [
+                                    make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                    make_rule("Genre", "is", "string", val_string(fx.movie_genre)),
+                                ],
+                            )
+                        ),
                     )
-                    rm = self.execute_and_wait(sp_m)
-                    ch_m = self.get_children(rm["InternalId"])
-                    assert len(ch_m) >= 1, f"Movie Genre '{fx.movie_genre}' matched 0 movies"
-                    assert all(
-                        any(fx.movie_genre.lower() in g.lower() for g in (c.get("Genres") or []))
-                        for c in ch_m
-                    ), f"Movie missing genre '{fx.movie_genre}'"
-                    details.append(f"movie_genre({fx.movie_genre})={len(ch_m)}")
+                    assert_exact_ids(f"Movie Genre is '{fx.movie_genre}'", {str(c["Id"]) for c in ch_is}, exp_is)
+
+                    # Genre is not must return the exact complement of Genre is across all movies.
+                    exp_is_not = {str(m["Id"]) for m in fx.all_movies} - exp_is
+                    _, _, ch_not = self.create_and_run_manual(
+                        "genre_mv_not",
+                        compile_rules_tree(
+                            make_group(
+                                "All",
+                                [
+                                    make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                    make_rule("Genre", "is not", "string", val_string(fx.movie_genre)),
+                                ],
+                            )
+                        ),
+                    )
+                    assert_exact_ids(f"Movie Genre is not '{fx.movie_genre}'", {str(c["Id"]) for c in ch_not}, exp_is_not)
+                    details.append(f"movie_genre({fx.movie_genre}): is={len(exp_is)}, isNot={len(exp_is_not)}")
+
+                if fx.series_genre:
+                    sg = fx.series_genre.lower()
+                    exp_tv = set()
+                    for sid in fx.series_ids_with_episodes:
+                        s_genres = set(fx.all_series_by_id[sid].get("Genres") or []) | fx.series_episode_genres.get(sid, set())
+                        if any(sg in str(g).lower() for g in s_genres):
+                            exp_tv.add(sid)
+                    _, _, ch_tv = self.create_and_run_manual(
+                        "genre_tv",
+                        compile_rules_tree(
+                            make_group(
+                                "All",
+                                [
+                                    make_rule("Media Type", "is", "listMapValue", val_list_map("Episode")),
+                                    make_rule("Genre (Tree Crawl)", "contains", "string", val_string(fx.series_genre)),
+                                ],
+                            )
+                        ),
+                        collection_mode="Series",
+                    )
+                    assert_exact_ids(f"TV Genre (Tree Crawl) '{fx.series_genre}'", {str(c["Id"]) for c in ch_tv}, exp_tv)
+                    details.append(f"tv_genre_crawl({fx.series_genre})={len(exp_tv)}")
                 return ", ".join(details)
 
-            self.run_case("10_genre_tree_crawl_and_movie_genre", t10)
+            self.run_case("10_genre_and_genre_tree_crawl_oracle", t10)
 
-            # Test 11: Nested RuleGroup (Any inside All)
+            # Test 11: Tag on Movie and Tag (Tree Crawl) on TV Series + Episodes
+            def t11():
+                self.add_tag(str(fx.movie1["Id"]), temp_tag_name)
+                self.add_tag(str(fx.series1["Id"]), temp_tag_name)
+
+                _, _, ch_mv = self.create_and_run_manual(
+                    "tag_mv",
+                    compile_rules_tree(
+                        make_group(
+                            "All",
+                            [
+                                make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                make_rule("Tag", "is", "string", val_string(temp_tag_name)),
+                            ],
+                        )
+                    ),
+                )
+                assert_exact_ids("Movie Tag is", {str(c["Id"]) for c in ch_mv}, {str(fx.movie1["Id"])})
+
+                _, _, ch_tv_s = self.create_and_run_manual(
+                    "tag_tv_s",
+                    compile_rules_tree(
+                        make_group(
+                            "All",
+                            [
+                                make_rule("Media Type", "is", "listMapValue", val_list_map("Episode")),
+                                make_rule("Tag (Tree Crawl)", "is", "string", val_string(temp_tag_name)),
+                            ],
+                        )
+                    ),
+                    collection_mode="Series",
+                )
+                assert_exact_ids("TV Tag (Tree Crawl) Series", {str(c["Id"]) for c in ch_tv_s}, {str(fx.series1["Id"])})
+
+                _, _, ch_tv_ep = self.create_and_run_manual(
+                    "tag_tv_ep",
+                    compile_rules_tree(
+                        make_group(
+                            "All",
+                            [
+                                make_rule("Media Type", "is", "listMapValue", val_list_map("Episode")),
+                                make_rule("Tag (Tree Crawl)", "is", "string", val_string(temp_tag_name)),
+                            ],
+                        )
+                    ),
+                    collection_mode="Item",
+                )
+                assert_exact_ids("TV Tag (Tree Crawl) Item", {str(c["Id"]) for c in ch_tv_ep}, fx.series1_episode_ids)
+                return f"tag '{temp_tag_name}': movie=1, series=1, crawled_episodes={len(ch_tv_ep)}"
+
+            self.run_case("11_tag_and_tag_tree_crawl_oracle", t11)
+
+            # Test 12: Studio on Movie and Studio (Tree Crawl) on TV Series
+            def t12():
+                details = []
+                assert fx.movie_studio or fx.series_studio, "Library has no safe studio metadata"
+                if fx.movie_studio:
+                    ms = fx.movie_studio.lower()
+                    exp_ms = {
+                        str(m["Id"])
+                        for m in fx.all_movies
+                        if any(st.lower() == ms for st in studio_names(m))
+                    }
+                    _, _, ch_ms = self.create_and_run_manual(
+                        "studio_mv",
+                        compile_rules_tree(
+                            make_group(
+                                "All",
+                                [
+                                    make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                    make_rule("Studio", "is", "string", val_string(fx.movie_studio)),
+                                ],
+                            )
+                        ),
+                    )
+                    assert_exact_ids(f"Movie Studio '{fx.movie_studio}'", {str(c["Id"]) for c in ch_ms}, exp_ms)
+                    details.append(f"movie_studio({fx.movie_studio})={len(exp_ms)}")
+
+                if fx.series_studio:
+                    ss = fx.series_studio.lower()
+                    exp_ss = set()
+                    for sid in fx.series_ids_with_episodes:
+                        st_all = set(studio_names(fx.all_series_by_id[sid])) | fx.series_episode_studios.get(sid, set())
+                        if any(st.lower() == ss for st in st_all):
+                            exp_ss.add(sid)
+                    _, _, ch_ss = self.create_and_run_manual(
+                        "studio_tv",
+                        compile_rules_tree(
+                            make_group(
+                                "All",
+                                [
+                                    make_rule("Media Type", "is", "listMapValue", val_list_map("Episode")),
+                                    make_rule("Studio (Tree Crawl)", "is", "string", val_string(fx.series_studio)),
+                                ],
+                            )
+                        ),
+                        collection_mode="Series",
+                    )
+                    assert_exact_ids(f"TV Studio (Tree Crawl) '{fx.series_studio}'", {str(c["Id"]) for c in ch_ss}, exp_ss)
+                    details.append(f"tv_studio_crawl({fx.series_studio})={len(exp_ss)}")
+                return ", ".join(details)
+
+            self.run_case("12_studio_and_studio_tree_crawl_oracle", t12)
+
+            # Test 13: Nested RuleGroups (All+Any and Any+All) exact-set oracle
             nested_col_sp_id = str(uuid.uuid4())
 
-            def t11():
-                rules = compile_rules_tree(
+            def t13():
+                rules_all_any = compile_rules_tree(
                     make_group(
                         "All",
                         [
@@ -1164,38 +1590,53 @@ class SmartPlaylistE2ERunner:
                         sp_id=nested_col_sp_id,
                         name=f"{PREFIX}nested_any_{self.run_tag}",
                         user_id_nodash=fx.user_id_nodash,
-                        rules_tree=rules,
+                        rules_tree=rules_all_any,
                         smart_type="Collection",
                         collection_mode="Series",
                         update_type="Manual",
                     )
                 )
-                res = self.execute_and_wait(nested_col_sp_id)
-                ch = self.get_children(res["InternalId"])
-                got_ids = {str(c["Id"]) for c in ch}
-                want_ids = {str(fx.series1["Id"]), str(fx.series2["Id"])}
-                assert got_ids == want_ids, f"Expected {want_ids}, got {got_ids}"
-                return f"matched 2 series: {fx.series1['Name']} + {fx.series2['Name']}"
+                res_aa = self.execute_and_wait(nested_col_sp_id)
+                ch_aa = self.get_children(res_aa["InternalId"])
+                assert_exact_ids(
+                    "Nested All+Any",
+                    {str(c["Id"]) for c in ch_aa},
+                    {str(fx.series1["Id"]), str(fx.series2["Id"])},
+                )
 
-            self.run_case("11_nested_rule_group_all_and_any", t11)
-
-            # Test 12: Shrink existing collection to 0 items
-            def t12():
-                sp_id = str(uuid.uuid4())
-                name = f"{PREFIX}shrink_zero_{self.run_tag}"
-                self.save_sp(
-                    build_smartplaylist_dto(
-                        sp_id=sp_id,
-                        name=name,
-                        user_id_nodash=fx.user_id_nodash,
-                        rules_tree=s1_ep_rules,
-                        smart_type="Collection",
-                        collection_mode="Series",
-                        update_type="Manual",
+                rules_any_all = compile_rules_tree(
+                    make_group(
+                        "Any",
+                        [
+                            make_group(
+                                "All",
+                                [
+                                    make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                    make_rule("Movie Name", "is", "string", val_string(fx.movie1["Name"])),
+                                ],
+                            ),
+                            make_group(
+                                "All",
+                                [
+                                    make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                    make_rule("Movie Name", "is", "string", val_string(fx.movie2["Name"])),
+                                ],
+                            ),
+                        ],
                     )
                 )
-                r1 = self.execute_and_wait(sp_id)
-                assert len(self.get_children(r1["InternalId"])) == 1
+                _, _, ch_ya = self.create_and_run_manual("nested_any_all", rules_any_all)
+                assert_exact_ids(
+                    "Nested Any+All",
+                    {str(c["Id"]) for c in ch_ya},
+                    {str(fx.movie1["Id"]), str(fx.movie2["Id"])},
+                )
+                return "All+Any (2 series) and Any+All (2 movies) exact IDs verified"
+
+            self.run_case("13_nested_rule_groups_oracle", t13)
+
+            # Test 14: Shrink existing Collection (1 -> 0) and Playlist (N -> 0)
+            def t14():
                 empty_rules = compile_rules_tree(
                     make_group(
                         "All",
@@ -1205,10 +1646,26 @@ class SmartPlaylistE2ERunner:
                         ],
                     )
                 )
+                # Collection 1 -> 0
+                sp_col = str(uuid.uuid4())
+                col_name = f"{PREFIX}shrink_col_{self.run_tag}"
                 self.save_sp(
                     build_smartplaylist_dto(
-                        sp_id=sp_id,
-                        name=name,
+                        sp_id=sp_col,
+                        name=col_name,
+                        user_id_nodash=fx.user_id_nodash,
+                        rules_tree=s1_ep_rules,
+                        smart_type="Collection",
+                        collection_mode="Series",
+                        update_type="Manual",
+                    )
+                )
+                r1 = self.execute_and_wait(sp_col)
+                assert len(self.get_children(r1["InternalId"])) == 1
+                self.save_sp(
+                    build_smartplaylist_dto(
+                        sp_id=sp_col,
+                        name=col_name,
                         user_id_nodash=fx.user_id_nodash,
                         rules_tree=empty_rules,
                         smart_type="Collection",
@@ -1218,15 +1675,46 @@ class SmartPlaylistE2ERunner:
                         sync_count=int(r1["SyncCount"]),
                     )
                 )
-                r2 = self.execute_and_wait(sp_id)
-                ch2 = self.get_children(r2["InternalId"])
-                assert len(ch2) == 0, f"Expected 0 items after shrink, got {len(ch2)}"
-                return f"1 -> 0 clean shrink ({r2['Status']})"
+                r2 = self.execute_and_wait(sp_col)
+                assert len(self.get_children(r2["InternalId"])) == 0, "Collection did not shrink to 0"
 
-            self.run_case("12_shrink_collection_to_empty", t12)
+                # Playlist N -> 0
+                sp_pl = str(uuid.uuid4())
+                pl_name = f"{PREFIX}shrink_pl_{self.run_tag}"
+                self.save_sp(
+                    build_smartplaylist_dto(
+                        sp_id=sp_pl,
+                        name=pl_name,
+                        user_id_nodash=fx.user_id_nodash,
+                        rules_tree=s1_ep_rules,
+                        smart_type="Playlist",
+                        collection_mode="Item",
+                        update_type="Manual",
+                    )
+                )
+                rp1 = self.execute_and_wait(sp_pl)
+                assert len(self.get_children(rp1["InternalId"])) == len(fx.series1_episode_ids)
+                self.save_sp(
+                    build_smartplaylist_dto(
+                        sp_id=sp_pl,
+                        name=pl_name,
+                        user_id_nodash=fx.user_id_nodash,
+                        rules_tree=empty_rules,
+                        smart_type="Playlist",
+                        collection_mode="Item",
+                        update_type="Manual",
+                        internal_id=int(rp1["InternalId"]),
+                        sync_count=int(rp1["SyncCount"]),
+                    )
+                )
+                rp2 = self.execute_and_wait(sp_pl)
+                assert len(self.get_children(rp2["InternalId"])) == 0, "Playlist did not shrink to 0"
+                return f"Collection 1->0 and Playlist {len(fx.series1_episode_ids)}->0 verified"
 
-            # Test 13: Limit & Ordering (Collection Limit + Playlist NewItemOrder)
-            def t13():
+            self.run_case("14_shrink_collection_and_playlist_to_empty", t14)
+
+            # Test 15: Limit & Ordering exact oracle (Added date desc top-N + Runtime asc & desc)
+            def t15():
                 max_n = min(5, max(1, fx.total_movies - 1)) if fx.total_movies > 2 else fx.total_movies
                 assert max_n >= 2
                 all_movies_rule = compile_rules_tree(
@@ -1247,36 +1735,51 @@ class SmartPlaylistE2ERunner:
                 )
                 self.execute_and_wait(sp_col)
                 rc2 = self.execute_and_wait(sp_col)
-                ch_c = self.get_children(rc2["InternalId"])
+                ch_c = self.get_children(rc2["InternalId"], fields="DateCreated")
                 assert len(ch_c) == max_n, f"Limited collection expected {max_n}, got {len(ch_c)}"
 
-                # Playlist with locale-independent numeric NewItemOrder=Runtime asc on Series1 episodes
-                sp_pl = str(uuid.uuid4())
-                self.save_sp(
-                    build_smartplaylist_dto(
-                        sp_id=sp_pl,
-                        name=f"{PREFIX}order_pl_{self.run_tag}",
-                        user_id_nodash=fx.user_id_nodash,
-                        rules_tree=s1_ep_rules,
-                        smart_type="Playlist",
-                        collection_mode="Item",
-                        update_type="Manual",
-                        new_item_order={"HasSort": True, "OrderBy": "Runtime asc"},
+                # Verify returned items are genuine top-N by DateCreated (allowing ties at the cutoff).
+                sorted_dates = sorted(
+                    (parse_item_timestamp(m) for m in fx.all_movies),
+                    reverse=True,
+                )
+                cutoff_date = sorted_dates[max_n - 1]
+                for item in ch_c:
+                    item_dc = parse_item_timestamp(item)
+                    assert item_dc >= cutoff_date, (
+                        f"Limited collection included item older than top-{max_n} cutoff: {item_dc} < {cutoff_date}"
                     )
-                )
-                rp = self.execute_and_wait(sp_pl)
-                ch_p = self.get_children(rp["InternalId"], fields="RunTimeTicks")
-                assert len(ch_p) == fx.series1_episode_count, (
-                    f"Ordered playlist expected {fx.series1_episode_count}, got {len(ch_p)}"
-                )
-                rt_keys = [-1 if c.get("RunTimeTicks") is None else int(c["RunTimeTicks"]) for c in ch_p]
-                assert rt_keys == sorted(rt_keys), f"Playlist NewItemOrder=Runtime asc not sorted: {rt_keys}"
-                return f"collection={len(ch_c)}/{max_n}, playlist runtime-sorted={len(ch_p)} eps"
 
-            self.run_case("13_limit_and_ordering", t13)
+                # Playlist Runtime asc
+                _, rp_asc, _ = self.create_and_run_manual(
+                    "order_asc",
+                    s1_ep_rules,
+                    smart_type="Playlist",
+                    new_item_order={"HasSort": True, "OrderBy": "Runtime asc"},
+                )
+                ch_asc = self.get_children(rp_asc["InternalId"], fields="RunTimeTicks")
+                assert_exact_ids("Order asc members", {str(c["Id"]) for c in ch_asc}, fx.series1_episode_ids)
+                rt_asc = [-1 if c.get("RunTimeTicks") is None else int(c["RunTimeTicks"]) for c in ch_asc]
+                assert rt_asc == sorted(rt_asc), f"Playlist Runtime asc not sorted: {rt_asc}"
 
-            # Test 14: SortJob scheduled task execution on Playlist (Runtime desc -> Runtime asc)
-            def t14():
+                # Playlist Runtime desc
+                _, rp_desc, _ = self.create_and_run_manual(
+                    "order_desc",
+                    s1_ep_rules,
+                    smart_type="Playlist",
+                    new_item_order={"HasSort": True, "OrderBy": "Runtime desc"},
+                )
+                ch_desc = self.get_children(rp_desc["InternalId"], fields="RunTimeTicks")
+                assert_exact_ids("Order desc members", {str(c["Id"]) for c in ch_desc}, fx.series1_episode_ids)
+                rt_desc = [-1 if c.get("RunTimeTicks") is None else int(c["RunTimeTicks"]) for c in ch_desc]
+                assert rt_desc == sorted(rt_desc, reverse=True), f"Playlist Runtime desc not sorted: {rt_desc}"
+
+                return f"limit={max_n} top-N cutoff verified, Runtime asc/desc ({len(ch_asc)} eps) verified"
+
+            self.run_case("15_limit_and_ordering_oracle", t15)
+
+            # Test 16: SortJob scheduled task execution on Playlist (Runtime desc -> Runtime asc)
+            def t16():
                 sp_id = str(uuid.uuid4())
                 self.save_sp(
                     build_smartplaylist_dto(
@@ -1300,7 +1803,7 @@ class SmartPlaylistE2ERunner:
                     )
                 )
                 r1 = self.execute_and_wait(sp_id)
-                assert len(r1.get("Items") or []) == fx.series1_episode_count
+                assert len(r1.get("Items") or []) == len(fx.series1_episode_ids)
 
                 _, tasks = self.client.request("/emby/ScheduledTasks")
                 sort_task = next((t for t in tasks if t.get("Name") == "Sort all Smart Playlists"), None)
@@ -1319,27 +1822,72 @@ class SmartPlaylistE2ERunner:
                 assert int(sj.get("SyncCount") or 0) > 0, f"SortJob did not run: {sj}"
                 assert str(sj.get("Status") or "").startswith("Sorted "), f"SortJob failed: {sj}"
                 ch_after = self.get_children(sorted_info["InternalId"], fields="RunTimeTicks")
-                assert len(ch_after) == fx.series1_episode_count, (
-                    f"SortJob changed item count: {len(ch_after)} != {fx.series1_episode_count}"
-                )
+                assert_exact_ids("SortJob members", {str(c["Id"]) for c in ch_after}, fx.series1_episode_ids)
                 rt_after = [-1 if c.get("RunTimeTicks") is None else int(c["RunTimeTicks"]) for c in ch_after]
                 assert rt_after == sorted(rt_after), f"SortJob Runtime asc not sorted: {rt_after}"
                 return f"SortJob status='{sj.get('Status')}', sorted items={len(ch_after)}"
 
-            self.run_case("14_sort_job_execution", t14)
+            self.run_case("16_sort_job_execution", t16)
 
-            # Test 15: Chained execution (SourceType=Smart Playlist (Execute))
-            def t15():
+            # Test 17: Chained execution (Smart Playlist (Execute)) + Collection/Playlist source scopes
+            def t17():
                 prev_parent_sync = int(self.get_info(nested_col_sp_id).get("SyncCount") or 0)
-                chain_id = str(uuid.uuid4())
-                # Filter "Series is not series2": against the full library this would match
-                # dozens of series, so matching ONLY series1 proves chaining scoped to nested_col_sp_id.
+                # Create as Live so test 27 also verifies Live scope isolation (unrelated Movie1 must not leak in).
                 self.save_sp(
                     build_smartplaylist_dto(
-                        sp_id=chain_id,
+                        sp_id=live_scoped_chain_sp_id,
                         name=f"{PREFIX}chain_sp_{self.run_tag}",
                         user_id_nodash=fx.user_id_nodash,
                         rules_tree=compile_rules_tree(
+                            make_group(
+                                "Any",
+                                [
+                                    make_group(
+                                        "All",
+                                        [
+                                            make_rule("Media Type", "is", "listMapValue", val_list_map("Episode")),
+                                            make_rule("Series", "is not", "string", val_string(fx.series2["Name"])),
+                                        ],
+                                    ),
+                                    # Would match Movie1 if Live event leaked outside nested_col_sp_id!
+                                    make_rule("Movie Name", "is", "string", val_string(fx.movie1["Name"])),
+                                ],
+                            )
+                        ),
+                        smart_type="Collection",
+                        collection_mode="Series",
+                        update_type="Live",
+                        source_type="Smart Playlist (Execute)",
+                        source={"Id": nested_col_sp_id, "Name": f"{PREFIX}nested_any_{self.run_tag}"},
+                    )
+                )
+                rc = self.execute_and_wait(live_scoped_chain_sp_id, timeout=60)
+                parent_after_sync = int(self.get_info(nested_col_sp_id).get("SyncCount") or 0)
+                assert parent_after_sync > prev_parent_sync, (
+                    f"Linked parent SmartPlaylist did not execute: SyncCount stayed at {prev_parent_sync}"
+                )
+                ch = self.get_children(rc["InternalId"])
+                assert_exact_ids("Chained Smart Playlist (Execute)", {str(c["Id"]) for c in ch}, {str(fx.series1["Id"])})
+
+                extra_note = ""
+                if self.client.user_token:
+                    # Also verify SourceType=Collection and SourceType=Playlist via appData Sources GUIDs.
+                    _, app_data = self.client.request("/emby/smartplaylist/appData", use_user_token=True)
+                    sources = app_data.get("Sources") or []
+                    col_src = next(
+                        (s for s in sources if s.get("Type") == "Collection" and s.get("Name") == f"{PREFIX}nested_any_{self.run_tag}"),
+                        None,
+                    )
+                    pl_src = next(
+                        (s for s in sources if s.get("Type") == "Playlist" and s.get("Name") == f"{PREFIX}pl_stale_{self.run_tag}"),
+                        None,
+                    )
+                    assert col_src is not None, "appData Sources missing temporary Collection"
+                    assert pl_src is not None, "appData Sources missing temporary Playlist"
+
+                    _, _, ch_src_col = self.create_and_run_manual(
+                        "src_col",
+                        compile_rules_tree(
                             make_group(
                                 "All",
                                 [
@@ -1348,31 +1896,71 @@ class SmartPlaylistE2ERunner:
                                 ],
                             )
                         ),
-                        smart_type="Collection",
                         collection_mode="Series",
-                        update_type="Manual",
-                        source_type="Smart Playlist (Execute)",
-                        source={"Id": nested_col_sp_id, "Name": f"{PREFIX}nested_any_{self.run_tag}"},
+                        source_type="Collection",
+                        source={"Id": col_src["Id"], "Name": col_src["Name"]},
+                    )
+                    assert_exact_ids("SourceType=Collection", {str(c["Id"]) for c in ch_src_col}, {str(fx.series1["Id"])})
+
+                    _, _, ch_src_pl = self.create_and_run_manual(
+                        "src_pl",
+                        compile_rules_tree(
+                            make_group(
+                                "All",
+                                [make_rule("Media Type", "is", "listMapValue", val_list_map("Episode"))],
+                            )
+                        ),
+                        smart_type="Playlist",
+                        source_type="Playlist",
+                        source={"Id": pl_src["Id"], "Name": pl_src["Name"]},
+                    )
+                    assert_exact_ids("SourceType=Playlist", {str(c["Id"]) for c in ch_src_pl}, fx.series1_episode_ids)
+                    extra_note = " + SourceType=Collection & Playlist verified"
+
+                return f"chained Smart Playlist (Execute) 2->1 ({fx.series1['Name']}), parent SyncCount +1{extra_note}"
+
+            self.run_case("17_smart_playlist_chaining_and_source_scopes", t17)
+
+            # Test 18: Mixed Media Types (Movie + Episode) in a single Playlist
+            def t18():
+                mixed_rules = compile_rules_tree(
+                    make_group(
+                        "Any",
+                        [
+                            make_group(
+                                "All",
+                                [
+                                    make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                    make_rule("Movie Name", "is", "string", val_string(fx.movie1["Name"])),
+                                ],
+                            ),
+                            make_group(
+                                "All",
+                                [
+                                    make_rule("Media Type", "is", "listMapValue", val_list_map("Episode")),
+                                    make_rule("Series", "is", "string", val_string(fx.series1["Name"])),
+                                ],
+                            ),
+                        ],
                     )
                 )
-                rc = self.execute_and_wait(chain_id, timeout=60)
-                parent_after_sync = int(self.get_info(nested_col_sp_id).get("SyncCount") or 0)
-                assert parent_after_sync > prev_parent_sync, (
-                    f"Linked parent SmartPlaylist did not execute: SyncCount stayed at {prev_parent_sync}"
-                )
-                ch = self.get_children(rc["InternalId"])
-                assert len(ch) == 1 and str(ch[0]["Id"]) == str(fx.series1["Id"]), (
-                    f"Chained SmartPlaylist expected only Series1, got {[c['Name'] for c in ch]}"
-                )
-                return f"chained Smart Playlist (Execute) 2 -> 1 ({fx.series1['Name']}), parent SyncCount +1"
+                sp_id, r1, ch1 = self.create_and_run_manual("mixed_pl", mixed_rules, smart_type="Playlist")
+                r2 = self.execute_and_wait(sp_id)
+                ch2 = self.get_children(r2["InternalId"])
+                expected = {str(fx.movie1["Id"])} | fx.series1_episode_ids
+                assert_exact_ids("Mixed Playlist run1", {str(c["Id"]) for c in ch1}, expected)
+                assert_exact_ids("Mixed Playlist run2", {str(c["Id"]) for c in ch2}, expected)
+                assert "Removed: 0 Added: 0" in str(r2.get("Status")), f"Mixed playlist not idempotent: {r2.get('Status')}"
+                return f"1 movie + {len(fx.series1_episode_ids)} episodes = {len(ch2)} items, 2x idempotent"
 
-            self.run_case("15_smart_playlist_chaining", t15)
+            self.run_case("18_mixed_media_types_playlist_oracle", t18)
 
-            # Test 16: User-state Favorite filter (toggle on and off)
-            live_fav_sp_id = str(uuid.uuid4())
-
-            def t16():
+            # Test 19: User-state Favorite (Movie) and Favorite (Tree Crawl) (Series)
+            def t19():
                 self.favorite_restore_needed = True
+                self.series_favorite_restore_needed = True
+
+                # Movie Favorite (kept as Live for test 27 dynamic addition)
                 fav_rules = compile_rules_tree(
                     make_group(
                         "All",
@@ -1396,29 +1984,411 @@ class SmartPlaylistE2ERunner:
                     )
                 )
                 r_on = self.execute_and_wait(live_fav_sp_id)
-                ch_on = self.get_children(r_on["InternalId"])
-                assert len(ch_on) == 1 and str(ch_on[0]["Id"]) == str(fx.movie1["Id"]), (
-                    f"Favorite=true expected Movie1, got {len(ch_on)}"
-                )
+                assert_exact_ids("Movie Favorite=on", {str(c["Id"]) for c in self.get_children(r_on["InternalId"])}, {str(fx.movie1["Id"])})
                 self.set_favorite(fx.movie1["Id"], False)
                 r_off = self.execute_and_wait(live_fav_sp_id)
-                ch_off = self.get_children(r_off["InternalId"])
-                assert len(ch_off) == 0, f"Favorite=false expected 0, got {len(ch_off)}"
-                return f"Favorite toggle 1 -> 0 verified on '{fx.movie1['Name']}'"
+                assert_exact_ids("Movie Favorite=off", {str(c["Id"]) for c in self.get_children(r_off["InternalId"])}, set())
 
-            self.run_case("16_user_data_favorite_filter", t16)
+                # Series Favorite (Tree Crawl)
+                self.set_favorite(fx.series1["Id"], True)
+                fav_tree_rules = compile_rules_tree(
+                    make_group(
+                        "All",
+                        [
+                            make_rule("Media Type", "is", "listMapValue", val_list_map("Episode")),
+                            make_rule("Series", "is", "string", val_string(fx.series1["Name"])),
+                            make_rule("Favorite (Tree Crawl)", "is", "listValue", val_list("Favorite")),
+                        ],
+                    )
+                )
+                sp_ft, r_ft_on, ch_ft_on = self.create_and_run_manual(
+                    "fav_tree", fav_tree_rules, collection_mode="Series"
+                )
+                assert_exact_ids("Series Favorite (Tree Crawl)=on", {str(c["Id"]) for c in ch_ft_on}, {str(fx.series1["Id"])})
+                self.set_favorite(fx.series1["Id"], False)
+                r_ft_off = self.execute_and_wait(sp_ft)
+                assert_exact_ids(
+                    "Series Favorite (Tree Crawl)=off",
+                    {str(c["Id"]) for c in self.get_children(r_ft_off["InternalId"])},
+                    set(),
+                )
+                return f"Movie Favorite (1->0) and Series Favorite (Tree Crawl) (1->0) verified"
 
-            # Test 16b: Date Added range and Last Period (Bazzu85 p.25 regression)
-            def t16b():
-                _, m1_full = self.client.request(f"/emby/Users/{fx.user_id_nodash}/Items/{fx.movie1['Id']}")
-                dc = str(m1_full.get("DateCreated") or "")
-                assert len(dc) >= 10, f"Movie1 missing DateCreated: {dc}"
-                day_str = dc[:10]
-                sp_dr = str(uuid.uuid4())
+            self.run_case("19_user_data_favorite_and_favorite_tree_crawl", t19)
+
+            # Test 20: User-state Played (is true / is false) and Play Count (> 0)
+            def t20():
+                self.played_restore_needed = True
+                self.set_played(fx.movie2["Id"], True)
+
+                rules_played_true = compile_rules_tree(
+                    make_group(
+                        "All",
+                        [
+                            make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                            make_rule("Movie Name", "is", "string", val_string(fx.movie2["Name"])),
+                            make_rule("Played", "is true", "bool", val_bool(True)),
+                        ],
+                    )
+                )
+                sp_pt, _, ch_pt = self.create_and_run_manual("played_true", rules_played_true)
+                assert_exact_ids("Played is true (on)", {str(c["Id"]) for c in ch_pt}, {str(fx.movie2["Id"])})
+
+                rules_play_count = compile_rules_tree(
+                    make_group(
+                        "All",
+                        [
+                            make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                            make_rule("Movie Name", "is", "string", val_string(fx.movie2["Name"])),
+                            make_rule("Play Count", "is greater than", "number", val_number(0)),
+                        ],
+                    )
+                )
+                _, _, ch_pc = self.create_and_run_manual("play_count_gt0", rules_play_count)
+                assert_exact_ids("Play Count > 0 (on)", {str(c["Id"]) for c in ch_pc}, {str(fx.movie2["Id"])})
+
+                self.set_played(fx.movie2["Id"], False)
+                r_pt_off = self.execute_and_wait(sp_pt)
+                assert_exact_ids(
+                    "Played is true (off)",
+                    {str(c["Id"]) for c in self.get_children(r_pt_off["InternalId"])},
+                    set(),
+                )
+
+                rules_played_false = compile_rules_tree(
+                    make_group(
+                        "All",
+                        [
+                            make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                            make_rule("Movie Name", "is", "string", val_string(fx.movie2["Name"])),
+                            make_rule("Played", "is false", "bool", val_bool(False)),
+                        ],
+                    )
+                )
+                _, _, ch_pf = self.create_and_run_manual("played_false", rules_played_false)
+                assert_exact_ids("Played is false (off)", {str(c["Id"]) for c in ch_pf}, {str(fx.movie2["Id"])})
+
+                # Restore original played state immediately so library remains clean for later tests.
+                self.set_played(fx.movie2["Id"], fx.movie2_orig_played)
+                return f"Played is true/false and Play Count > 0 verified on '{fx.movie2['Name']}'"
+
+            self.run_case("20_user_data_played_and_play_count", t20)
+
+            # Test 21: Date Added exact-set oracle (is, is in the range, is in the last, is not in the last)
+            def t21():
+                m1_day = parse_item_date_day(fx.movie1)
+                assert m1_day is not None, f"Movie1 missing valid DateCreated: {fx.movie1.get('DateCreated')}"
+                day_str = m1_day.isoformat()
+                exp_day_ids = {str(m["Id"]) for m in fx.all_movies if parse_item_date_day(m) == m1_day}
+
+                # Date Added is (single calendar day across full library)
+                _, _, ch_is = self.create_and_run_manual(
+                    "date_is",
+                    compile_rules_tree(
+                        make_group(
+                            "All",
+                            [
+                                make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                make_rule("Date Added", "is", "date", val_date(f"{day_str}T15:30:00Z")),
+                            ],
+                        )
+                    ),
+                )
+                assert_exact_ids(f"Date Added is {day_str}", {str(c["Id"]) for c in ch_is}, exp_day_ids)
+
+                # Date Added is in the range (reversed same-day timestamps: Bazzu85 p.25 regression)
+                _, _, ch_rng = self.create_and_run_manual(
+                    "date_rng",
+                    compile_rules_tree(
+                        make_group(
+                            "All",
+                            [
+                                make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                make_rule(
+                                    "Date Added",
+                                    "is in the range",
+                                    "dateRange",
+                                    val_date_range(f"{day_str}T23:55:00Z", f"{day_str}T00:05:00Z"),
+                                ),
+                            ],
+                        )
+                    ),
+                )
+                assert_exact_ids(f"Date Added same-day range {day_str}", {str(c["Id"]) for c in ch_rng}, exp_day_ids)
+
+                # Date Added is in the last / is not in the last complementary partition check
+                period_days = 180
+                _, _, ch_in = self.create_and_run_manual(
+                    "date_in_last",
+                    compile_rules_tree(
+                        make_group(
+                            "All",
+                            [
+                                make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                make_rule("Date Added", "is in the last", "lastPeriod", val_last_period(period_days, "days")),
+                            ],
+                        )
+                    ),
+                )
+                _, _, ch_not_in = self.create_and_run_manual(
+                    "date_not_in_last",
+                    compile_rules_tree(
+                        make_group(
+                            "All",
+                            [
+                                make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                make_rule("Date Added", "is not in the last", "lastPeriod", val_last_period(period_days, "days")),
+                            ],
+                        )
+                    ),
+                )
+                in_ids = {str(c["Id"]) for c in ch_in}
+                not_in_ids = {str(c["Id"]) for c in ch_not_in}
+                all_movie_ids = {str(m["Id"]) for m in fx.all_movies}
+                assert in_ids.isdisjoint(not_in_ids), (
+                    f"is in the last and is not in the last overlapped on {len(in_ids & not_in_ids)} movies"
+                )
+                assert_exact_ids("Date Added lastPeriod partition union", in_ids | not_in_ids, all_movie_ids)
+
+                # Verify items strictly inside/outside a 2-day safety margin around the UTC cutoff.
+                utc_today = datetime.now(timezone.utc).date()
+                cutoff = utc_today - timedelta(days=period_days)
+                definitely_in = {
+                    str(m["Id"])
+                    for m in fx.all_movies
+                    if (d := parse_item_date_day(m)) is not None and (cutoff + timedelta(days=2)) <= d <= (utc_today - timedelta(days=1))
+                }
+                definitely_out = {
+                    str(m["Id"])
+                    for m in fx.all_movies
+                    if (d := parse_item_date_day(m)) is not None and d <= (cutoff - timedelta(days=2))
+                }
+                assert definitely_in.issubset(in_ids), (
+                    f"is in the last {period_days}d missed {len(definitely_in - in_ids)} strictly-inside movies"
+                )
+                assert definitely_out.issubset(not_in_ids), (
+                    f"is not in the last {period_days}d missed {len(definitely_out - not_in_ids)} strictly-older movies"
+                )
+                return (
+                    f"day {day_str} exact={len(exp_day_ids)}, "
+                    f"last {period_days}d partition={len(in_ids)}+{len(not_in_ids)}={len(all_movie_ids)}"
+                )
+
+            self.run_case("21_date_added_exact_range_and_last_period_oracle", t21)
+
+            # Test 22: Numeric Rating (Community), Runtime(minutes), Season+Episode, and Path/Filename
+            def t22():
+                # Rating (Community) > 7.5 (exact IEEE-754 float32 == float64)
+                rating_thresh = 7.5
+                exp_rating = {
+                    str(m["Id"])
+                    for m in fx.all_movies
+                    if m.get("CommunityRating") is not None and float(m["CommunityRating"]) > rating_thresh
+                }
+                assert exp_rating, "Expected at least 1 movie with CommunityRating > 7.5"
+                _, _, ch_rat = self.create_and_run_manual(
+                    "rating_gt",
+                    compile_rules_tree(
+                        make_group(
+                            "All",
+                            [
+                                make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                make_rule("Rating (Community)", "is greater than", "number", val_number(rating_thresh)),
+                            ],
+                        )
+                    ),
+                )
+                assert_exact_ids(f"Rating (Community) > {rating_thresh}", {str(c["Id"]) for c in ch_rat}, exp_rating)
+
+                # Runtime(minutes) in [90, 120]
+                exp_rt = {
+                    str(m["Id"])
+                    for m in fx.all_movies
+                    if (rm := runtime_minutes(m)) is not None and 90 <= rm <= 120
+                }
+                assert exp_rt, "Expected at least 1 movie with runtime in [90, 120] minutes"
+                _, _, ch_rt = self.create_and_run_manual(
+                    "runtime_rng",
+                    compile_rules_tree(
+                        make_group(
+                            "All",
+                            [
+                                make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                make_rule("Runtime(minutes)", "is in the range", "numberRange", val_number_range(90, 120)),
+                            ],
+                        )
+                    ),
+                )
+                assert_exact_ids("Runtime(minutes) [90,120]", {str(c["Id"]) for c in ch_rt}, exp_rt)
+
+                # Season + Episode on Series1
+                sample_ep = next(
+                    (
+                        e
+                        for e in fx.series1_episodes
+                        if e.get("ParentIndexNumber") is not None and e.get("IndexNumber") is not None
+                    ),
+                    None,
+                )
+                assert sample_ep is not None, "Series1 has no episode with Season and Episode numbers"
+                s_num = int(sample_ep["ParentIndexNumber"])
+                e_num = int(sample_ep["IndexNumber"])
+                exp_ep = {
+                    str(e["Id"])
+                    for e in fx.series1_episodes
+                    if e.get("ParentIndexNumber") == s_num and e.get("IndexNumber") == e_num
+                }
+                _, _, ch_ep = self.create_and_run_manual(
+                    "season_ep",
+                    compile_rules_tree(
+                        make_group(
+                            "All",
+                            [
+                                make_rule("Media Type", "is", "listMapValue", val_list_map("Episode")),
+                                make_rule("Series", "is", "string", val_string(fx.series1["Name"])),
+                                make_rule("Season", "is", "number", val_number(s_num)),
+                                make_rule("Episode", "is", "number", val_number(e_num)),
+                            ],
+                        )
+                    ),
+                )
+                assert_exact_ids(f"Season {s_num} Episode {e_num}", {str(c["Id"]) for c in ch_ep}, exp_ep)
+
+                # Path/Filename contains
+                m1_path = str(fx.movie1.get("Path") or "")
+                fname = Path(m1_path).name if m1_path else ""
+                path_token = fname if is_safe_name(fname) else ""
+                if not path_token:
+                    for mv in fx.all_movies:
+                        cand = Path(str(mv.get("Path") or "")).name
+                        if is_safe_name(cand):
+                            path_token = cand
+                            break
+                assert path_token, "No movie with a safe Path/Filename found"
+                exp_path = {
+                    str(m["Id"])
+                    for m in fx.all_movies
+                    if path_token.lower() in str(m.get("Path") or "").lower()
+                }
+                _, _, ch_path = self.create_and_run_manual(
+                    "path_ct",
+                    compile_rules_tree(
+                        make_group(
+                            "All",
+                            [
+                                make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                make_rule("Path/Filename", "contains", "string", val_string(path_token)),
+                            ],
+                        )
+                    ),
+                )
+                assert_exact_ids(f"Path/Filename contains '{path_token}'", {str(c["Id"]) for c in ch_path}, exp_path)
+
+                return (
+                    f"rating>{rating_thresh}={len(exp_rating)}, runtime[90..120]={len(exp_rt)}, "
+                    f"S{s_num}E{e_num}={len(exp_ep)}, path={len(exp_path)}"
+                )
+
+            self.run_case("22_numeric_rating_runtime_season_episode_path_oracle", t22)
+
+            # Test 23: People (Director) and Metadata: Tmdb Id exact-set oracle
+            def t23():
+                assert fx.movie_director, "Library has no safe movie Director metadata"
+                dl = fx.movie_director.lower()
+                exp_dir = {
+                    str(m["Id"])
+                    for m in fx.all_movies
+                    if any(d.lower() == dl for d in director_names(m))
+                }
+                _, _, ch_dir = self.create_and_run_manual(
+                    "director_is",
+                    compile_rules_tree(
+                        make_group(
+                            "All",
+                            [
+                                make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                make_rule("Director", "is", "string", val_string(fx.movie_director)),
+                            ],
+                        )
+                    ),
+                )
+                assert_exact_ids(f"Director is '{fx.movie_director}'", {str(c["Id"]) for c in ch_dir}, exp_dir)
+
+                tmdb_movie = next(
+                    (m for m in [fx.movie1, *fx.all_movies] if (m.get("ProviderIds") or {}).get("Tmdb")),
+                    None,
+                )
+                assert tmdb_movie is not None, "Library has no movie with Tmdb ProviderId"
+                tmdb_id = str(tmdb_movie["ProviderIds"]["Tmdb"])
+                exp_tmdb = {
+                    str(m["Id"])
+                    for m in fx.all_movies
+                    if str((m.get("ProviderIds") or {}).get("Tmdb") or "").lower() == tmdb_id.lower()
+                }
+                _, _, ch_tmdb = self.create_and_run_manual(
+                    "tmdb_is",
+                    compile_rules_tree(
+                        make_group(
+                            "All",
+                            [
+                                make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                make_rule("Metadata: Tmdb Id", "is", "string", val_string(tmdb_id)),
+                            ],
+                        )
+                    ),
+                )
+                assert_exact_ids(f"Metadata: Tmdb Id is {tmdb_id}", {str(c["Id"]) for c in ch_tmdb}, exp_tmdb)
+                return f"Director({fx.movie_director})={len(exp_dir)}, TmdbId({tmdb_id})={len(exp_tmdb)}"
+
+            self.run_case("23_people_director_and_metadata_tmdb_id_oracle", t23)
+
+            # Test 24: MediaStreams (Video Codec, Audio Codec, Audio Language, Subtitle Language)
+            def t24():
+                specs = [
+                    ("Stream: Video Codec", "Video", "Codec", "vcodec"),
+                    ("Stream: Audio Codec", "Audio", "Codec", "acodec"),
+                    ("Stream: Audio Language", "Audio", "Language", "alang"),
+                    ("Stream: Subtitle Language", "Subtitle", "Language", "slang"),
+                ]
+                parts: list[str] = []
+                for criteria_name, st_type, field_name, suffix in specs:
+                    counts: Counter[str] = Counter()
+                    for m in fx.all_movies:
+                        for v in stream_values(m, st_type, field_name):
+                            if is_safe_name(v):
+                                counts[v] += 1
+                    assert counts, f"No movies with safe {criteria_name} metadata"
+                    target_val = counts.most_common(1)[0][0]
+                    exp_ids = {
+                        str(m["Id"])
+                        for m in fx.all_movies
+                        if target_val in stream_values(m, st_type, field_name)
+                    }
+                    _, _, ch = self.create_and_run_manual(
+                        suffix,
+                        compile_rules_tree(
+                            make_group(
+                                "All",
+                                [
+                                    make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                                    make_rule(criteria_name, "is", "listValue", val_list(target_val)),
+                                ],
+                            )
+                        ),
+                    )
+                    assert_exact_ids(f"{criteria_name}='{target_val}'", {str(c["Id"]) for c in ch}, exp_ids)
+                    parts.append(f"{suffix}={target_val}({len(exp_ids)})")
+                return ", ".join(parts)
+
+            self.run_case("24_media_streams_codec_language_oracle", t24)
+
+            # Test 25: Scheduled task 'Refresh all Smart Playlists and Collections' with UpdateType=Daily
+            def t25():
+                sp_id = str(uuid.uuid4())
                 self.save_sp(
                     build_smartplaylist_dto(
-                        sp_id=sp_dr,
-                        name=f"{PREFIX}date_rng_{self.run_tag}",
+                        sp_id=sp_id,
+                        name=f"{PREFIX}daily_task_{self.run_tag}",
                         user_id_nodash=fx.user_id_nodash,
                         rules_tree=compile_rules_tree(
                             make_group(
@@ -1426,55 +2396,107 @@ class SmartPlaylistE2ERunner:
                                 [
                                     make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
                                     make_rule("Movie Name", "is", "string", val_string(fx.movie1["Name"])),
-                                    make_rule(
-                                        "Date Added",
-                                        "is in the range",
-                                        "dateRange",
-                                        val_date_range(f"{day_str}T23:55:00Z", f"{day_str}T00:05:00Z"),
-                                    ),
                                 ],
                             )
                         ),
-                        update_type="Manual",
+                        smart_type="Collection",
+                        collection_mode="Item",
+                        update_type="Daily",
                     )
                 )
-                r_dr = self.execute_and_wait(sp_dr)
-                ch_dr = self.get_children(r_dr["InternalId"])
-                assert len(ch_dr) == 1 and str(ch_dr[0]["Id"]) == str(fx.movie1["Id"]), (
-                    f"Date Added same-day range failed for {day_str}: got {len(ch_dr)}"
+                _, tasks = self.client.request("/emby/ScheduledTasks")
+                refresh_task = next(
+                    (t for t in tasks if t.get("Name") == "Refresh all Smart Playlists and Collections"),
+                    None,
                 )
+                assert refresh_task is not None, "Scheduled task 'Refresh all Smart Playlists and Collections' not found"
+                self.client.request(f"/emby/ScheduledTasks/Running/{refresh_task['Id']}", method="POST")
 
-                sp_lp = str(uuid.uuid4())
+                deadline = time.time() + 90
+                cur = self.get_info(sp_id)
+                while time.time() < deadline:
+                    time.sleep(2.0)
+                    cur = self.get_info(sp_id)
+                    if int(cur.get("SyncCount") or 0) > 0:
+                        break
+                assert int(cur.get("SyncCount") or 0) > 0, (
+                    f"Daily SmartPlaylist did not run via scheduled task: status={cur.get('Status')}"
+                )
+                # Wait for the scheduled task to become Idle so background syncs do not race with test 27.
+                while time.time() < deadline:
+                    _, cur_tasks = self.client.request("/emby/ScheduledTasks")
+                    task_now = next((t for t in cur_tasks if t.get("Id") == refresh_task["Id"]), None)
+                    if not task_now or task_now.get("State") == "Idle":
+                        break
+                    time.sleep(1.5)
+                iid = cur.get("InternalId")
+                if isinstance(iid, int) and iid > 0:
+                    self.created_emby_item_ids.add(str(iid))
+                ch = self.get_children(cur["InternalId"])
+                assert_exact_ids("Daily scheduled task", {str(c["Id"]) for c in ch}, {str(fx.movie1["Id"])})
+                return f"Daily task SyncCount={cur['SyncCount']}, matched Movie1 ({cur.get('Status')})"
+
+            self.run_case("25_scheduled_update_daily_task", t25)
+
+            # Test 26: Edit rule on active Live Playlist without toggling Live off
+            def t26():
+                sp_id = str(uuid.uuid4())
+                pl_name = f"{PREFIX}live_edit_{self.run_tag}"
+                r_m1 = compile_rules_tree(
+                    make_group(
+                        "All",
+                        [
+                            make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                            make_rule("Movie Name", "is", "string", val_string(fx.movie1["Name"])),
+                        ],
+                    )
+                )
+                r_m2 = compile_rules_tree(
+                    make_group(
+                        "All",
+                        [
+                            make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
+                            make_rule("Movie Name", "is", "string", val_string(fx.movie2["Name"])),
+                        ],
+                    )
+                )
                 self.save_sp(
                     build_smartplaylist_dto(
-                        sp_id=sp_lp,
-                        name=f"{PREFIX}last_period_{self.run_tag}",
+                        sp_id=sp_id,
+                        name=pl_name,
                         user_id_nodash=fx.user_id_nodash,
-                        rules_tree=compile_rules_tree(
-                            make_group(
-                                "All",
-                                [
-                                    make_rule("Media Type", "is", "listMapValue", val_list_map("Movie")),
-                                    make_rule("Movie Name", "is", "string", val_string(fx.movie1["Name"])),
-                                    make_rule("Date Added", "is in the last", "lastPeriod", val_last_period(240, "months")),
-                                ],
-                            )
-                        ),
-                        update_type="Manual",
+                        rules_tree=r_m1,
+                        smart_type="Playlist",
+                        collection_mode="Item",
+                        update_type="Live",
                     )
                 )
-                r_lp = self.execute_and_wait(sp_lp)
-                ch_lp = self.get_children(r_lp["InternalId"])
-                assert len(ch_lp) == 1 and str(ch_lp[0]["Id"]) == str(fx.movie1["Id"]), (
-                    f"Date Added is in the last 240 months missed Movie1"
+                res1 = self.execute_and_wait(sp_id)
+                assert_exact_ids("Live edit initial", {str(c["Id"]) for c in self.get_children(res1["InternalId"])}, {str(fx.movie1["Id"])})
+
+                # Keep UpdateType=Live while changing rule from Movie1 to Movie2.
+                self.save_sp(
+                    build_smartplaylist_dto(
+                        sp_id=sp_id,
+                        name=pl_name,
+                        user_id_nodash=fx.user_id_nodash,
+                        rules_tree=r_m2,
+                        smart_type="Playlist",
+                        collection_mode="Item",
+                        update_type="Live",
+                        internal_id=int(res1["InternalId"]),
+                        sync_count=int(res1["SyncCount"]),
+                    )
                 )
-                return f"Date Added range ({day_str}) and lastPeriod (240 months) matched Movie1"
+                res2 = self.execute_and_wait(sp_id)
+                assert_exact_ids("Live edit swapped", {str(c["Id"]) for c in self.get_children(res2["InternalId"])}, {str(fx.movie2["Id"])})
+                return f"Live playlist swapped Movie1 -> Movie2 without toggling Live off"
 
-            self.run_case("16b_date_added_range_and_last_period", t16b)
+            self.run_case("26_live_playlist_rule_edit_without_toggle", t26)
 
-            # Test 17: Live incremental sync (survival of all 4 + dynamic addition of newly favorited movie)
+            # Test 27: Live incremental sync (survival, dynamic addition, and SourceType scope isolation)
             if not self.skip_live:
-                def t17():
+                def t27():
                     existing_before = (
                         self.get_boxset_counts(self.verify_existing_boxsets)
                         if self.verify_existing_boxsets
@@ -1486,6 +2508,7 @@ class SmartPlaylistE2ERunner:
                         live_item_sp_id,
                         live_stale_pl_sp_id,
                         live_fav_sp_id,
+                        live_scoped_chain_sp_id,
                     ]
                     prev_syncs = {sid: int(self.get_info(sid).get("SyncCount") or 0) for sid in tracked_ids}
 
@@ -1501,28 +2524,30 @@ class SmartPlaylistE2ERunner:
                     while time.time() < deadline:
                         time.sleep(5)
                         if all(int(self.get_info(sid).get("SyncCount") or 0) > prev_syncs[sid] for sid in tracked_ids):
-                            fired = True
-                            break
-                    assert fired, "Live AutoDequeueQueue did not advance all 5 tracked SmartPlaylists within 330s"
+                            # Require live_fav_sp_id to contain Movie1 so an earlier queued sync cannot end the wait early.
+                            fav_now = self.get_info(live_fav_sp_id)
+                            if len(fav_now.get("Items") or []) == 1:
+                                fired = True
+                                break
+                    assert fired, "Live AutoDequeueQueue did not advance all 6 tracked SmartPlaylists with Movie1 within 330s"
 
                     s_info = self.get_info(live_series_sp_id)
                     sn_info = self.get_info(live_season_sp_id)
                     it_info = self.get_info(live_item_sp_id)
                     pl_info = self.get_info(live_stale_pl_sp_id)
                     fav_info = self.get_info(live_fav_sp_id)
+                    sc_info = self.get_info(live_scoped_chain_sp_id)
 
-                    assert len(s_info.get("Items") or []) == 1, f"Live wiped Series col: {s_info.get('Status')}"
-                    assert len(sn_info.get("Items") or []) == len(fx.series1_season_ids), (
-                        f"Live wiped Season col: {sn_info.get('Status')}"
-                    )
-                    assert len(it_info.get("Items") or []) == fx.series1_episode_count, (
-                        f"Live changed Item col: {it_info.get('Status')}"
-                    )
-                    assert len(pl_info.get("Items") or []) == fx.series1_episode_count, (
-                        f"Live changed stale-mode Playlist: {pl_info.get('Status')}"
-                    )
-                    assert len(fav_info.get("Items") or []) == 1, (
-                        f"Live failed to dynamically add Favorite Movie1: {fav_info.get('Status')}"
+                    assert_exact_ids("Live Series", {str(c["Id"]) for c in self.get_children(s_info["InternalId"])}, {str(fx.series1["Id"])})
+                    assert_exact_ids("Live Season", {str(c["Id"]) for c in self.get_children(sn_info["InternalId"])}, set(fx.series1_season_ids))
+                    assert_exact_ids("Live Item", {str(c["Id"]) for c in self.get_children(it_info["InternalId"])}, fx.series1_episode_ids)
+                    assert_exact_ids("Live Stale Playlist", {str(c["Id"]) for c in self.get_children(pl_info["InternalId"])}, fx.series1_episode_ids)
+                    assert_exact_ids("Live Fav Added", {str(c["Id"]) for c in self.get_children(fav_info["InternalId"])}, {str(fx.movie1["Id"])})
+                    # Movie1 MUST NOT leak into live_scoped_chain_sp_id (SourceType != Media Items).
+                    assert_exact_ids(
+                        "Live Source Scope Isolation",
+                        {str(c["Id"]) for c in self.get_children(sc_info["InternalId"])},
+                        {str(fx.series1["Id"])},
                     )
 
                     if existing_before:
@@ -1532,20 +2557,21 @@ class SmartPlaylistE2ERunner:
                             assert abs(acnt - bcnt) <= 2, f"Live degraded existing BoxSet '{bname}': {bcnt} -> {acnt}"
 
                     return (
-                        f"live fired (5/5): Series=1, Season={len(sn_info['Items'])}, "
-                        f"Item={len(it_info['Items'])}, Playlist={len(pl_info['Items'])}, FavAdded=1"
+                        f"live fired (6/6): Series=1, Season={len(fx.series1_season_ids)}, "
+                        f"Item={len(fx.series1_episode_ids)}, Playlist={len(fx.series1_episode_ids)}, "
+                        f"FavAdded=1, ScopedChain=1 (0 leak)"
                     )
 
-                self.run_case("17_live_incremental_sync_survival_and_addition", t17)
+                self.run_case("27_live_incremental_sync_survival_and_scope", t27)
 
         except Exception as exc:
             self.report.fatal_error = f"{type(exc).__name__}: {exc}"
         finally:
             self.cleanup()
 
-        # Test 18: Verify zero leftover temporary items and restored user states
+        # Test 28: Verify zero leftover temporary items and restored user/tag states
         if self.fx:
-            def t18():
+            def t28():
                 assert not self.cleanup_warnings, f"Cleanup reported warnings: {self.cleanup_warnings}"
                 if not self.emby48_delete_needs_user_token:
                     leftovers = []
@@ -1563,6 +2589,20 @@ class SmartPlaylistE2ERunner:
                 assert fav_now == self.fx.movie1_orig_favorite, (
                     f"Movie1 IsFavorite not restored: {fav_now} != {self.fx.movie1_orig_favorite}"
                 )
+                m1_tags = [str(t) for t in (m1_now.get("Tags") or [])] + [
+                    str(ti.get("Name") or "") for ti in (m1_now.get("TagItems") or [])
+                ]
+                assert temp_tag_name not in m1_tags, f"Temporary tag left on Movie1: {m1_tags}"
+
+                _, s1_now = self.client.request(f"/emby/Users/{self.fx.user_id_nodash}/Items/{self.fx.series1['Id']}")
+                s1_fav_now = bool((s1_now.get("UserData") or {}).get("IsFavorite"))
+                assert s1_fav_now == self.fx.series1_orig_favorite, (
+                    f"Series1 IsFavorite not restored: {s1_fav_now} != {self.fx.series1_orig_favorite}"
+                )
+                s1_tags = [str(t) for t in (s1_now.get("Tags") or [])] + [
+                    str(ti.get("Name") or "") for ti in (s1_now.get("TagItems") or [])
+                ]
+                assert temp_tag_name not in s1_tags, f"Temporary tag left on Series1: {s1_tags}"
 
                 _, m2_now = self.client.request(f"/emby/Users/{self.fx.user_id_nodash}/Items/{self.fx.movie2['Id']}")
                 played_now = bool((m2_now.get("UserData") or {}).get("Played"))
@@ -1572,11 +2612,11 @@ class SmartPlaylistE2ERunner:
                 if self.emby48_delete_needs_user_token:
                     return (
                         "Emby 4.8 API-key DeleteItems requires --user-token; "
-                        "all temporary rules disabled and removed, Favorite and Played states restored"
+                        "temporary rules disabled/removed, Favorite/Played/Tag states restored"
                     )
-                return "0 leftover E2E items, Favorite and Played states restored"
+                return "0 leftover E2E items, Favorite, Played, and Tag states restored"
 
-            self.run_case("18_clean_teardown_verification", t18)
+            self.run_case("28_clean_teardown_verification", t28)
 
         return self.report
 
@@ -1639,7 +2679,7 @@ def main() -> int:
     )
     parser.add_argument("--api-key", default=None, help="Emby API key (prefer EMBY_API_KEY env var)")
     parser.add_argument("--api-key-file", default=None, help="Path to YAML/text file containing emby_api_key")
-    parser.add_argument("--user-token", default=os.environ.get("EMBY_USER_TOKEN"), help="Optional Emby user token for HTTP DELETE")
+    parser.add_argument("--user-token", default=os.environ.get("EMBY_USER_TOKEN"), help="Optional Emby user token for HTTP DELETE and appData")
     parser.add_argument("--user-id", default=None, help="Optional Emby UserId (defaults to first administrator)")
     parser.add_argument("--ssh-host", default=None, help="Optional SSH host for cleaning headless .json files")
     parser.add_argument("--skip-live", action="store_true", help="Skip the 2-minute Live AutoDequeueQueue test")
