@@ -19,11 +19,13 @@ export type CriteriaValue =
     | DateValue
     | LastPeriodValue
     | DateRangeValue
+    | AnnualDateRangeValue
     | ListValue
     | ListMapValue
     | NumberValue
     | NumberRangeValue
     | ListValueRange
+    | BoolValue
     | EmptyValue
     | RegexValue;
 
@@ -54,6 +56,7 @@ export type OperatorType =
     | 'date'
     | 'lastPeriod'
     | 'dateRange'
+    | 'annualDateRange'
     | 'listValue'
     | 'listMapValue'
     | 'number'
@@ -99,6 +102,14 @@ export type DateRangeValue = {
     kind: 'dateRange';
     from: Date;
     to: Date;
+};
+
+export type AnnualDateRangeValue = {
+    kind: 'annualDateRange';
+    fromMonth: number;
+    fromDay: number;
+    toMonth: number;
+    toDay: number;
 };
 
 export type NumberRangeValue = {

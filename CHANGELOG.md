@@ -1,4 +1,20 @@
 # ChangeLog
+## Version 2.7.0.0
+  ## Feature
+  - **Recurring Annual Date Rules & `Current Date`**: Added `Current Date` criterion and `is in annual period` / `is not in annual period` operators (`AnnualDateRangeValue`, month/day selectors with year-wrapping and leap-day support) so seasonal collections activate and clear automatically every year.
+  - **7 New Media & Library Audit Criteria**: Added `Library` (per-user library visibility scoped), `Stream: Video Range` (`Dolby Vision`, `HDR`, `HDR10`, `HDR10+`, `HLG`, `SDR`, ignoring embedded cover-art streams), `Stream: Audio Channels`, `Stream: Spatial Audio` (`Dolby Atmos`, `DTS:X`, `TrueHD`, `DTS-HD MA`, `DTS-HD HRA`, `FLAC`, `PCM`), `Has Subtitles`, `Has Primary Image`, and `Has Intro Marker` (Emby 4.8–4.11 ABI-safe `GetChapters`).
+  - **Next Up per Series & Per-Group Cap (`GroupOptions`)**: Added `NextUpPerSeries` (with `SkipSpecialsInNextUp`, multi-version and unnumbered episode handling) and `GroupBy` (`Series`, `Album`, `Artist`, `Director`, `Genre`, `Studio`) with `MaxItemsPerGroup` applied after sorting and before `Limit.MaxItems`.
+  - **Dry-Run Preview (`POST /smartplaylist/preview`)**: Evaluate any unsaved or edited rule tree completely in memory with zero Emby/disk writes, returning total scanned count, matched before grouping, final count, duration, per-rule match breakdown, and up to 50 sample items.
+  - **Starter Templates Modal**: Added 7 built-in starter templates in the management UI (including mixed Movies + TV Series roll-up, Next Up TV queue, 4K HDR movies, per-director cap, annual holiday collection, and missing-subtitles audit; collection templates hidden for non-admins).
+  - **Admin Multi-User Distribution (`POST /smartplaylist/distribute`)**: Admins can push and idempotently sync a master `Playlist` rule template to selected Emby users, automatically rebinding user-specific criteria (`Played`, `Favorite`, etc.) to each target user while skipping name collisions with existing playlists.
+  - **Manual Execute on `Live` Playlists**: Re-enabled the manual `Execute` button on `Live` playlists and collections.
+  ## Bug & UI Polish
+  - Hardened `AnnualDateRangeValueParser`, `ListMapValueParser`, and `ListValueParser` with strict flat JSV object parsing (`TryParseJsvObject`, key-order independent, quoted-value safe, prevents `StringValue` hijacking).
+  - Fixed `PlaylistRepositoryPerfLoggerDecorator.GetUser` delegation, `EnableImages = true` for `Has Primary Image`, `DynamicLibraryListCriteria` protection for `Library`, non-admin `Playlist`/`Collection` source visibility checks, `ImportAsync` `TemplateId` sanitization, and routing `Live` grouped playlists to full scans.
+  - Fixed Emby 4.10/4.11 WebUI `<select>` width truncation (`max-width: 100%`), `All`/`Any` chevron overlap, `AnnualDateRange` inline layout, and `Input.onChange` forwarding.
+  ## Test
+  - Expanded C# unit test suite to 268 tests and full-library E2E oracle suite to 35 cases across Emby 4.8, 4.9, 4.10, and 4.11 beta, plus live browser UI verification.
+
 ## Version 2.6.1.0
   ## Security
   - Require `[Authenticated]` on all plugin HTTP routes and enforce per-user ownership and collection privileges.

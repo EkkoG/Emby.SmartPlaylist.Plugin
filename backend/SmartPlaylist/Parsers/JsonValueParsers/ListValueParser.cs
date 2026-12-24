@@ -1,4 +1,5 @@
-﻿using System.Globalization;
+﻿using System;
+using System.Globalization;
 using System.Text.RegularExpressions;
 using SmartPlaylist.Domain.Values;
 
@@ -14,9 +15,29 @@ namespace SmartPlaylist.Parsers.JsonValueParsers
 
         public override bool TryParse(string value, out Value val)
         {
-            if (TryGetWithNumValue(value, out val)) return true;
+            val = null;
+            if (TryParseJsvObject(value, out var fields)
+                && fields.TryGetValue("kind", out var rawKind)
+                && string.Equals(UnquoteJsv(rawKind), "listValue", StringComparison.OrdinalIgnoreCase)
+                && fields.TryGetValue("value", out var rawVal))
+            {
+                if (fields.TryGetValue("numValue", out var rawNum))
+                {
+                    if (float.TryParse(UnquoteJsv(rawNum), NumberStyles.Any, CultureInfo.InvariantCulture, out var numValue))
+                    {
+                        val = new ListValue(UnquoteJsv(rawVal), numValue);
+                        return true;
+                    }
+                    return false;
+                }
 
-            if (TryGetWithoutNumValue(value, out val)) return true;
+                val = new ListValue(UnquoteJsv(rawVal));
+                return true;
+            }
+
+            if (TryGetWithNumValue(value ?? string.Empty, out val)) return true;
+
+            if (TryGetWithoutNumValue(value ?? string.Empty, out val)) return true;
 
             return false;
         }

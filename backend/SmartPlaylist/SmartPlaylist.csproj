@@ -1,14 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>netstandard2.0</TargetFramework>
-    <Version>2.6.1.0</Version>
-    <FileVersion>2.6.1.0</FileVersion>
+    <Version>2.7.0.0</Version>
+    <FileVersion>2.7.0.0</FileVersion>
     <Deterministic>true</Deterministic>
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
   </PropertyGroup>
   <ItemGroup>
-    <EmbeddedResource Include="Configuration\smartplaylist.2.6.1.0.html" />
-    <EmbeddedResource Include="Configuration\smartplaylist.2.6.1.0.js" />
+    <EmbeddedResource Include="Configuration\smartplaylist.2.7.0.0.html" />
+    <EmbeddedResource Include="Configuration\smartplaylist.2.7.0.0.js" />
     <EmbeddedResource Include="Configuration\thumb.png" />
   </ItemGroup>
   <ItemGroup>

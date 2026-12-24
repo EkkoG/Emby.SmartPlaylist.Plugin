@@ -11,7 +11,7 @@ For every filter test, the script computes the exact ground-truth item ID set in
 
 ## Test Coverage
 
-The suite runs 29 test cases on each target server:
+The suite runs 35 test cases on each target server:
 
 1. Check plugin load state, AMD module export (`define(...)`, `viewshow`, `viewhide`, `viewdestroy`, `destroy`, no `prototype.onResume`/`onPause`), and embedded HTML markup.
 1b. Check unauthenticated HTTP security guard (`POST /smartplaylist/info/not-a-guid`, `GET /smartplaylist/info/...`, `POST /smartplaylist/sort`, `GET /smartplaylist/export/...`, `GET /smartplaylist/log/...` all return HTTP 401 and keep Emby healthy).
@@ -40,8 +40,14 @@ The suite runs 29 test cases on each target server:
 24. Check `Stream: Video Codec`, `Stream: Audio Codec`, `Stream: Audio Language`, and `Stream: Subtitle Language` with exact-set oracles.
 25. Check the scheduled `Refresh all Smart Playlists and Collections` task with `UpdateType=Daily`.
 26. Check editing a rule on an active `Live` playlist without turning `Live` off.
+26b. Check `v2.7.0.0` media and audit criteria (`Has Subtitles`, `Has Primary Image`, `Stream: Audio Channels`, `Stream: Video Range` HDR/SDR oracle, and `Library`) with exact-set oracles.
+26c. Check `Current Date` with `is in annual period` and `is not in annual period` (in-season, off-season, and negated checks).
+26d. Check `NextUpPerSeries` (with `SkipSpecialsInNextUp`) and `Per-Group Cap` (`GroupBy=Series`, `MaxItemsPerGroup=1`) exact oracles.
+26e. Check `POST /smartplaylist/preview` dry-run counts, rule breakdown, sample items, and zero Emby writes.
+26f. Check `POST /smartplaylist/distribute` admin multi-user creation, idempotent re-sync update, owner skip, and collection rejection.
+26g. Check manual `Execute` on an active `Live` playlist advancing `SyncCount` with exact items.
 27. Check `Live` incremental sync survival, dynamic addition of a newly favorited movie, and `SourceType` scope isolation.
-28. Check teardown to confirm that zero temporary `__e2e_sp_` collections or playlists remain and all `Favorite`, `Played`, and `Tag` states are restored.
+28. Check teardown across all touched users to confirm that zero temporary `__e2e_sp_` collections or playlists remain and all `Favorite`, `Played`, and `Tag` states are restored.
 
 ## How to Run
 

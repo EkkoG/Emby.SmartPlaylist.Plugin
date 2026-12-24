@@ -83,7 +83,7 @@ namespace SmartPlaylist.Domain
                         IncludeItemTypes = Const.SupportedItemTypeNames,
                         DtoOptions = new DtoOptions(true)
                         {
-                            EnableImages = false
+                            EnableImages = true
                         }
                     })?.Items;
 

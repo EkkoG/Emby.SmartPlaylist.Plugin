@@ -5,12 +5,16 @@ import { TreeView } from '~/common/components/TreeView/TreeView';
 import { RuleTreeNodeContent } from '~/app/components/RuleTreeNodeContent';
 import { Input } from '~/common/components/Input';
 import { AppContext } from '~/app/state/app.context';
-import { defaultGroupMatchType, RuleMatchTypes, SmartTypes, UpdateTypes, CollectionModes, SourceTypes } from '~/app/app.const';
+import { defaultGroupMatchType, defaultGroupOptions, GroupByModes, RuleMatchTypes, SmartTypes, UpdateTypes, CollectionModes, SourceTypes } from '~/app/app.const';
 import { Inline } from '~/common/components/Inline';
 import { TreeNodeData } from '~/common/components/TreeView/types/tree';
 import { RuleOrRuleGroup } from '~/app/types/rule';
+import { GroupByMode, PlaylistPreview } from '~/app/types/playlist';
 import { AutoSize } from '~/common/components/AutoSize';
 import { Toggle } from '~/common/components/Toggle';
+import { Button } from '~/common/components/Button';
+import { previewPlaylist } from '~/app/app.data';
+import { getAppPlaylistForPlaylist } from '~/app/state/app.selectors';
 import Collapsible from 'react-collapsible';
 import './PlaylistEditor.css'
 import { TextArea } from '~/emby/components/TextArea';
@@ -26,6 +30,81 @@ export const PlaylistEditor: React.FC<PlaylistEditorProps> = () => {
     const basicData = playlistContext.getBasicData();
     const ordersBy = appContext.getOrdersBy();
     var sourceItems = appContext.getSourcesFor(basicData.sourceType);
+    const groupOptions = basicData.groupOptions || defaultGroupOptions;
+
+    const [previewLoading, setPreviewLoading] = React.useState<boolean>(false);
+    const [previewResult, setPreviewResult] = React.useState<PlaylistPreview | null>(null);
+    const [previewError, setPreviewError] = React.useState<string>('');
+    const mountedRef = React.useRef<boolean>(true);
+    const previewReqIdRef = React.useRef<number>(0);
+
+    React.useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
+
+    const previewDepsKey = React.useMemo(
+        () => JSON.stringify({
+            id: basicData.id,
+            smartType: basicData.smartType,
+            collectionMode: basicData.collectionMode,
+            sourceType: basicData.sourceType,
+            sourceId: basicData.source?.id || '',
+            updateType: basicData.updateType,
+            limit: basicData.limit,
+            newItemOrder: basicData.newItemOrder,
+            groupOptions: basicData.groupOptions,
+            rulesTree,
+        }),
+        [
+            basicData.id,
+            basicData.smartType,
+            basicData.collectionMode,
+            basicData.sourceType,
+            basicData.source?.id,
+            basicData.updateType,
+            basicData.limit,
+            basicData.newItemOrder,
+            basicData.groupOptions,
+            rulesTree,
+        ],
+    );
+
+    // Invalidate stale preview results whenever playlist matching/sorting/grouping rules change.
+    React.useEffect(() => {
+        previewReqIdRef.current += 1;
+        setPreviewResult(null);
+        setPreviewError('');
+        setPreviewLoading(false);
+    }, [previewDepsKey]);
+
+    const runPreview = async () => {
+        const edited = appContext.getEditedPlaylist();
+        if (!edited || previewLoading) return;
+        const reqId = ++previewReqIdRef.current;
+        setPreviewLoading(true);
+        setPreviewError('');
+        try {
+            const resp = await previewPlaylist(getAppPlaylistForPlaylist(edited));
+            if (!mountedRef.current || reqId !== previewReqIdRef.current) return;
+            if (resp && resp.success && resp.response) {
+                setPreviewResult(resp.response);
+            } else {
+                setPreviewResult(null);
+                setPreviewError((resp && resp.error) || 'Preview failed');
+            }
+        } catch (err) {
+            if (!mountedRef.current || reqId !== previewReqIdRef.current) return;
+            setPreviewResult(null);
+            setPreviewError(err instanceof Error ? err.message : String(err));
+        } finally {
+            if (mountedRef.current && reqId === previewReqIdRef.current) {
+                setPreviewLoading(false);
+            }
+        }
+    };
 
     return (
         <>
@@ -263,6 +342,83 @@ export const PlaylistEditor: React.FC<PlaylistEditorProps> = () => {
                         }
                     />
                 </Inline>
+                <Inline>
+                    <Toggle
+                        id="Toggle-NextUp"
+                        label="Next Up per Series:"
+                        checked={Boolean(groupOptions.nextUpPerSeries)}
+                        labelTooltip="For TV episodes, keep only the next unwatched episode per series."
+                        onToggled={c =>
+                            updateBasicData({
+                                groupOptions: {
+                                    ...groupOptions,
+                                    nextUpPerSeries: c,
+                                },
+                            })
+                        }
+                    />
+                    {groupOptions.nextUpPerSeries && (
+                        <Toggle
+                            id="Toggle-SkipSpecials"
+                            label="Skip Specials (S0):"
+                            checked={groupOptions.skipSpecialsInNextUp !== false}
+                            labelTooltip="Ignore Season 0 specials when picking the next episode."
+                            onToggled={c =>
+                                updateBasicData({
+                                    groupOptions: {
+                                        ...groupOptions,
+                                        skipSpecialsInNextUp: c,
+                                    },
+                                })
+                            }
+                        />
+                    )}
+                    <Select
+                        label="Group Cap By:"
+                        values={GroupByModes.map(x => x)}
+                        value={groupOptions.groupBy || 'None'}
+                        onChange={newVal =>
+                            updateBasicData({
+                                groupOptions: {
+                                    ...groupOptions,
+                                    groupBy: newVal as GroupByMode,
+                                    maxItemsPerGroup: newVal !== 'None' && (!groupOptions.maxItemsPerGroup || groupOptions.maxItemsPerGroup < 1)
+                                        ? 1
+                                        : groupOptions.maxItemsPerGroup,
+                                },
+                            })
+                        }
+                        style={{ width: '140px' }}
+                    />
+                    {groupOptions.groupBy && groupOptions.groupBy !== 'None' && (
+                        <Input
+                            maxWidth={true}
+                            type="number"
+                            min={1}
+                            label="Max per group:"
+                            value={groupOptions.maxItemsPerGroup || 1}
+                            onChange={e => {
+                                const parsed = Number(e.target.value);
+                                if (Number.isFinite(parsed) && parsed >= 1) {
+                                    updateBasicData({
+                                        groupOptions: {
+                                            ...groupOptions,
+                                            maxItemsPerGroup: Math.floor(parsed),
+                                        },
+                                    });
+                                }
+                            }}
+                            onBlur={e =>
+                                updateBasicData({
+                                    groupOptions: {
+                                        ...groupOptions,
+                                        maxItemsPerGroup: Math.max(1, Math.floor(Number(e.target.value) || 1)),
+                                    },
+                                })
+                            }
+                        />
+                    )}
+                </Inline>
             </Collapsible>
             <Collapsible
                 trigger="Rules"
@@ -304,6 +460,60 @@ export const PlaylistEditor: React.FC<PlaylistEditorProps> = () => {
                         },
                     }}
                 />
+                <div style={{ marginTop: '12px', paddingTop: '8px', borderTop: '1px solid rgba(128,128,128,0.25)' }}>
+                    <Inline>
+                        <Button
+                            type="button"
+                            disabled={previewLoading}
+                            onClick={() => runPreview()}
+                        >
+                            {previewLoading ? 'Previewing...' : 'Preview Matches (Dry-Run)'}
+                        </Button>
+                        {previewResult && (
+                            <span style={{ marginLeft: '12px', opacity: 0.9 }}>
+                                Scanned: {previewResult.totalCandidates} · Matched: {previewResult.matchedBeforeGrouping} · Final: <strong>{previewResult.finalCount}</strong> ({previewResult.durationMs} ms)
+                            </span>
+                        )}
+                    </Inline>
+                    {previewError && (
+                        <div style={{ color: '#e74c3c', marginTop: '6px' }}>{previewError}</div>
+                    )}
+                    {previewResult && (
+                        <div style={{ marginTop: '8px', padding: '8px 10px', borderRadius: '6px', backgroundColor: 'rgba(128,128,128,0.1)' }}>
+                            {previewResult.ruleBreakdown && previewResult.ruleBreakdown.length > 0 && (
+                                <div style={{ marginBottom: '8px' }}>
+                                    <div style={{ fontWeight: 600, marginBottom: '4px' }}>Rule Breakdown:</div>
+                                    {previewResult.ruleBreakdown.map((rb, idx) => (
+                                        <div key={idx} style={{ fontSize: '0.88em', opacity: 0.9 }}>
+                                            {rb.ruleLabel}: <strong>{rb.matchedCount}</strong> / {rb.totalEvaluated}
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                            <div style={{ fontWeight: 600, marginBottom: '4px' }}>
+                                Matched Sample ({previewResult.items.length} of {previewResult.finalCount}):
+                            </div>
+                            {previewResult.items.length === 0 ? (
+                                <div style={{ opacity: 0.75, fontSize: '0.9em' }}>No items matched current rules.</div>
+                            ) : (
+                                <ul style={{ maxHeight: '200px', overflowY: 'auto', margin: 0, paddingLeft: '18px', fontSize: '0.9em' }}>
+                                    {previewResult.items.map((it, idx) => {
+                                        const epTag = it.seriesName
+                                            ? `${it.seriesName}${it.seasonNumber != null && it.episodeNumber != null ? ` S${String(it.seasonNumber).padStart(2, '0')}E${String(it.episodeNumber).padStart(2, '0')}` : ''} - `
+                                            : '';
+                                        const yearTag = it.year ? ` (${it.year})` : '';
+                                        const ratingTag = it.communityRating ? ` · ${it.communityRating.toFixed(1)}` : '';
+                                        return (
+                                            <li key={`${it.id}-${idx}`}>
+                                                {epTag}{it.name}{yearTag}{ratingTag}
+                                            </li>
+                                        );
+                                    })}
+                                </ul>
+                            )}
+                        </div>
+                    )}
+                </div>
             </Collapsible>
             <Collapsible
                 trigger="Notes"
@@ -353,6 +563,7 @@ const GroupContentHeader: React.FC<{ node: TreeNodeData<RuleOrRuleGroup> }> = pr
                         values={RuleMatchTypes.map(x => x)}
                         value={nodeData.matchMode || defaultGroupMatchType}
                         onChange={newVal => playlistContext.changeMatchMode(nodeData, newVal)}
+                        style={{ minWidth: '76px' }}
                     />
                 </AutoSize>
             )}

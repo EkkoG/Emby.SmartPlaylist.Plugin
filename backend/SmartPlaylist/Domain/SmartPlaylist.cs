@@ -47,6 +47,8 @@ namespace SmartPlaylist.Domain
             MonitorMode = dto.MonitorMode;
             UISections = new UISections(dto.UISections);
             Notes = dto.Notes;
+            GroupOptions = new SmartPlaylistGroupOptions(dto.GroupOptions);
+            TemplateId = dto.TemplateId ?? string.Empty;
         }
 
         public Guid Id { get; }
@@ -101,6 +103,8 @@ namespace SmartPlaylist.Domain
         public bool MonitorMode { get; }
         public UISections UISections { get; }
         public string Notes { get; }
+        public SmartPlaylistGroupOptions GroupOptions { get; }
+        public string TemplateId { get; }
         internal StringCollection LogEntries { get => _logEntries; }
 
         private bool CheckIfCanUpdatePlaylist()
@@ -138,11 +142,22 @@ namespace SmartPlaylist.Domain
             var candidateItems = UserFolder.ExpandFolders(items, userPlaylist.User);
             var newItems = FilterItems(playlistItems, candidateItems, userPlaylist.User).ToArray();
             Log($"Dealing with {newItems.Length} after filter.");
-            if (newItems.Length == 0)
-                return newItems;
+            return ApplyPostFilterPipeline(userPlaylist, newItems);
+        }
+
+        internal BaseItem[] ApplyPostFilterPipeline(UserFolder userPlaylist, BaseItem[] newItems)
+        {
+            if (newItems == null || newItems.Length == 0)
+                return Array.Empty<BaseItem>();
 
             Log("Removing missing episodes if any.");
             newItems = RemoveMissingEpisodes(newItems);
+
+            if (GroupOptions.NextUpPerSeries)
+            {
+                Log("Selecting next unwatched episode per series (NextUpPerSeries).");
+                newItems = GroupOptions.ApplyNextUpPerSeries(newItems, userPlaylist.User);
+            }
 
             if (SmartType == SmartType.Collection && CollectionMode != CollectionMode.Item)
             {
@@ -161,11 +176,30 @@ namespace SmartPlaylist.Domain
             {
                 Log($"Sorting items by: {NewItemOrder.OrderBy.Name}");
                 newItems = OrderNewItems(newItems);
+                if (GroupOptions.HasPerGroupCap)
+                {
+                    Log($"Applying per-group cap: max {GroupOptions.MaxItemsPerGroup} per {GroupOptions.GroupBy}.");
+                    newItems = GroupOptions.ApplyPerGroupCap(newItems);
+                }
             }
             else if (Limit.HasLimit)
             {
                 Log($"Limiting items to {Limit.MaxItems} based on {Limit.OrderBy.Name}:{Limit.OrderBy.Direction}:Shuffled - {Limit.OrderBy.IsShuffle}.");
-                newItems = OrderLimitItems(newItems).Take(Limit.MaxItems).ToArray();
+                newItems = OrderLimitItems(newItems);
+                if (GroupOptions.HasPerGroupCap)
+                {
+                    Log($"Applying per-group cap: max {GroupOptions.MaxItemsPerGroup} per {GroupOptions.GroupBy}.");
+                    newItems = GroupOptions.ApplyPerGroupCap(newItems, Limit.MaxItems);
+                }
+                else
+                {
+                    newItems = newItems.Take(Limit.MaxItems).ToArray();
+                }
+            }
+            else if (GroupOptions.HasPerGroupCap)
+            {
+                Log($"Applying per-group cap: max {GroupOptions.MaxItemsPerGroup} per {GroupOptions.GroupBy}.");
+                newItems = GroupOptions.ApplyPerGroupCap(newItems);
             }
             return newItems;
         }
@@ -307,7 +341,9 @@ namespace SmartPlaylist.Domain
                 SortJob = SortJob.ToDto(),
                 MonitorMode = _dto.MonitorMode,
                 UISections = _dto.UISections,
-                Notes = _dto.Notes
+                Notes = _dto.Notes,
+                GroupOptions = GroupOptions.ToDto(),
+                TemplateId = TemplateId
             };
         }
     }

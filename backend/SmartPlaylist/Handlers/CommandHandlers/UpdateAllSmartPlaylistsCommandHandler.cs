@@ -49,12 +49,13 @@ namespace SmartPlaylist.Handlers.CommandHandlers
                     .ConfigureAwait(false);
         }
 
-        private static Domain.SmartPlaylist[] GetSmartPlaylistToUpdateWithNewItems(
+        internal static Domain.SmartPlaylist[] GetSmartPlaylistToUpdateWithNewItems(
             UpdateAllSmartPlaylistsCommand message, Domain.SmartPlaylist[] smartPlaylists)
         {
             return message.HasItems
-                ? smartPlaylists.Where(x => x.UpdateType == Domain.UpdateType.Live
-                    || (x.IsShuffleUpdateType && x.MonitorMode && !x.IsShuffleDue())).ToArray()
+                ? smartPlaylists.Where(x => (x.GroupOptions == null || !x.GroupOptions.HasAnyGrouping)
+                    && (x.UpdateType == Domain.UpdateType.Live
+                        || (x.IsShuffleUpdateType && x.MonitorMode && !x.IsShuffleDue()))).ToArray()
                 : new Domain.SmartPlaylist[0];
         }
 

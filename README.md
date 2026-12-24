@@ -20,9 +20,11 @@ Define nested filter rules over media metadata, user watch history, and stream/c
 
 - **Smart Playlists & Smart Collections**: Generate standard Emby playlists (`Playlist`) or collections (`Collection`) for Movies, Episodes, Audio, Music Videos, and Home Videos.
 - **TV Roll-Up Modes (`CollectionMode`)**: For Collections matching episodes, roll results up to `Item` (individual episodes), `Season`, or `Series` cleanly without duplicates.
-- **Nested Rule Builder (`All` / `Any`)**: Combine unlimited nested rule groups with 50+ criteria across metadata, user watch state, parent-inherited **Tree Crawl** fields, and video/audio/subtitle stream tracks.
+- **Nested Rule Builder (`All` / `Any`) & Starter Templates**: Combine unlimited nested rule groups with 60+ criteria across metadata, library membership, annual calendar windows (`Current Date`), user watch state, parent-inherited **Tree Crawl** fields, stream/HDR/spatial-audio properties, and audit checks—or start quickly from 7 built-in Starter Templates.
+- **Next Up per Series & Per-Group Cap**: Pick only the next unwatched episode per TV series (optionally skipping Season 0 specials), or cap items per `Series`, `Album`, `Artist`, `Director`, `Genre`, or `Studio` after sorting and before `Limit`.
+- **Dry-Run Preview & Admin Distribution**: Preview rule matches in memory (`POST /smartplaylist/preview`) with per-rule match counts and sample items before saving, and distribute/sync independent per-user copies of a `Playlist` template (`POST /smartplaylist/distribute`) with automatic user-criteria rebinding.
 - **Flexible Sources & Chaining**: Filter across all `Media Items`, narrow down an existing `Playlist` or `Collection`, or chain another rule via `Smart Playlist (Execute)` (with automatic cycle detection).
-- **8 Update Modes**: `Live` (event-driven incremental sync), `Manual`, incremental `Daily` / `Weekly` / `Monthly`, and full-rebuild `ShuffleDaily` / `ShuffleWeekly` / `ShuffleMonthly` (with optional `MonitorMode` for live updates between shuffles).
+- **8 Update Modes**: `Live` (event-driven incremental sync, also manually executable), `Manual`, incremental `Daily` / `Weekly` / `Monthly`, and full-rebuild `ShuffleDaily` / `ShuffleWeekly` / `ShuffleMonthly` (with optional `MonitorMode` for live updates between shuffles).
 - **Item Limits & Multi-Key Sorting**: Cap playlist size (`Limit`) by 24 sort criteria, sort newly added items, or run scheduled multi-level `Sort Jobs` (`OrderBy` + `ThenBy`) for Playlists. *(Emby Collections do not support custom item ordering.)*
 - **Multi-User Isolation & Security**: Every HTTP route requires Emby authentication (`[Authenticated]`), enforces per-user playlist ownership and collection privileges, isolates user-scoped criteria and sources, sanitizes notes, and blocks Zip Slip / Zip Bomb / path traversal.
 - **Management Utilities**: Export/import playlists as `.zip` archives, duplicate rules, preview human-readable rule trees (`Explain Rules`), attach notes, and download per-playlist execution logs.
@@ -33,10 +35,10 @@ Define nested filter rules over media metadata, user watch history, and stream/c
 
 | Emby Server | Status | Notes |
 |---|---|---|
-| 4.8.x | Verified | Full unit + 29-case E2E suite |
-| 4.9.x | Verified | AMD `BaseView`-compatible config UI + 29-case E2E suite |
-| 4.10.x | Verified | Full unit + 29-case E2E suite |
-| 4.11 beta | Verified | Full unit + 29-case E2E suite |
+| 4.8.x | Verified | 268 unit tests + 35-case full-oracle E2E suite |
+| 4.9.x | Verified | AMD `BaseView`-compatible config UI + 35-case E2E suite |
+| 4.10.x | Verified | 268 unit tests + 35-case full-oracle E2E suite |
+| 4.11 beta | Verified | 268 unit tests + 35-case E2E suite + live browser UI QA |
 
 ---
 
@@ -99,14 +101,14 @@ Rule definitions and execution logs are stored under `<emby-config>/data/smartpl
 
 | Category | Criteria |
 |---|---|
-| **General Metadata** | `Media Type`, `Name`, `Movie Name`, `Overview`, `Path/Filename`, `Year`, `Release date`, `Date Added`, `Date Modified`, `Runtime(minutes)`, `Country`, `Parental Rating`, `Metadata: <Provider> Id` |
+| **General Metadata** | `Media Type`, `Library`, `Name`, `Movie Name`, `Overview`, `Path/Filename`, `Year`, `Release date`, `Date Added`, `Date Modified`, `Current Date`, `Runtime(minutes)`, `Country`, `Parental Rating`, `Metadata: <Provider> Id` |
 | **Ratings** | `Rating (Community)`, `Rating (Critic)`, `Rating (Custom)` |
 | **Taxonomy & Inheritance** | `Genre`, `Genre (Listed)`, `Genre (Tree Crawl)`, `Tag`, `Tag (Tree Crawl)`, `Studio`, `Studio (Tree Crawl)` |
 | **People** | `Actor\GuestStar`, `Director`, `People` |
 | **TV Shows** | `Series`, `Season`, `Episode`, `Episode Name` |
 | **Music** | `Album`, `Artist`, `Album Artist`, `Album Favorite`, `Track Number`, `Disk Number` |
 | **User State (Per-User)** | `Played`, `Play Count`, `Last Played`, `Favorite`, `Favorite (Tree Crawl)` |
-| **Media Streams & Quality** | `Resolution Height`, `Resolution Width`, `Bitrate (kbps)`, `Stream: Video Codec`, `Stream: Video Display Title`, `Stream: Audio Codec`, `Stream: Audio Language`, `Stream: Audio Display Title`, `Stream: Subtitle Language` |
+| **Media Streams & Audit** | `Resolution Height`, `Resolution Width`, `Bitrate (kbps)`, `Stream: Video Codec`, `Stream: Video Range`, `Stream: Video Display Title`, `Stream: Audio Codec`, `Stream: Audio Channels`, `Stream: Spatial Audio`, `Stream: Audio Language`, `Stream: Audio Display Title`, `Stream: Subtitle Language`, `Has Subtitles`, `Has Primary Image`, `Has Intro Marker` |
 
 > **Tree Crawl** criteria (`Genre (Tree Crawl)`, `Tag (Tree Crawl)`, `Studio (Tree Crawl)`, `Favorite (Tree Crawl)`) walk upward from an item (such as an Episode) to its parent Season and Series, making it easy to filter episodes by series-level metadata or favorites.
 
@@ -116,7 +118,7 @@ Rule definitions and execution logs are stored under `<emby-config>/data/smartpl
 |---|---|
 | **String** | `is`, `is not`, `contains`, `does not contain`, `starts with`, `ends with`, `regular expression (match)`, `regular expression (no match)`, `is empty` |
 | **Number** | `is`, `is not`, `is greater than`, `is less than`, `is in the range`, `is empty` |
-| **Date** | `is`, `is not`, `is after`, `is before`, `is in the range`, `is in the last`, `is not in the last`, `is empty` *(supports `days`, `weeks`, `months` on calendar-day boundaries)* |
+| **Date** | `is`, `is not`, `is after`, `is before`, `is in the range`, `is in the last`, `is not in the last`, `is in annual period`, `is not in annual period`, `is empty` *(calendar-day boundaries; annual periods support year-wrapping and leap days)* |
 | **Boolean** | `is true`, `is false`, `is empty` |
 | **List / Rating** | `is`, `is not`, `is greater than`, `is less than`, `is in the range`, `is empty` |
 

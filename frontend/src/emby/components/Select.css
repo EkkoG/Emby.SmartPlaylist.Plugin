@@ -2,6 +2,20 @@
     display: none;
 }
 
+.selectContainer select.emby-select {
+    -webkit-appearance: none !important;
+    appearance: none !important;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.selectContainer .emby-select-wrapper {
+    min-width: fit-content;
+    max-width: 100%;
+    width: 100%;
+    flex-grow: 1;
+}
+
 .selectContainer:hover .selectLabel {
     color: hsl(
         var(--theme-primary-color-hue),

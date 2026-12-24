@@ -46,6 +46,12 @@ namespace SmartPlaylist.Handlers.CommandHandlers
                 // unrelated Live event items from outside the configured source scope.
                 ret = folderItems;
             }
+            else if (smartPlaylist.GroupOptions != null && smartPlaylist.GroupOptions.HasAnyGrouping && folderItems != null)
+            {
+                // NextUpPerSeries / Per-Group Cap needs the full candidate set so completing an episode
+                // promotes the next episode and group caps remain accurate across live updates.
+                ret = newItems == null ? folderItems : folderItems.Union(newItems, new BaseItemComparer()).ToArray();
+            }
             else if (newItems == null)
             {
                 ret = folderItems;
@@ -91,7 +97,7 @@ namespace SmartPlaylist.Handlers.CommandHandlers
                 bool isShuffleMonitorNotDue = smartPlaylist.IsShuffleUpdateType
                     && smartPlaylist.MonitorMode
                     && !smartPlaylist.IsShuffleDue();
-                bool isFullLibraryScan = items == null
+                bool isFullLibraryScan = (items == null || (smartPlaylist.GroupOptions != null && smartPlaylist.GroupOptions.HasAnyGrouping))
                     && _userItemsProvider != null
                     && smartPlaylist.SourceType.Equals("Media Items", StringComparison.OrdinalIgnoreCase)
                     && !(isShuffleMonitorNotDue

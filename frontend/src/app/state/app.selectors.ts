@@ -28,6 +28,7 @@ export type AppSelectors = {
     getConfirmation(): ConfirmationProps;
     getSourcesFor(type: string): Source[];
     isLoaded(): boolean;
+    isAdmin(): boolean;
 };
 
 export const createAppSelectors = (state: AppState): AppSelectors => {
@@ -87,6 +88,9 @@ export const createAppSelectors = (state: AppState): AppSelectors => {
         },
         getUsers: (): User[] => {
             return state.users;
+        },
+        isAdmin: (): boolean => {
+            return Boolean(state.isAdmin);
         }
     };
 };

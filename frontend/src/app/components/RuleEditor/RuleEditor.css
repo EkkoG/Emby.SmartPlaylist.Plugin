@@ -4,3 +4,21 @@
     margin: 0.25em 0;
     font-size: x-large;
 }
+
+.annual-date-range {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+.annual-date-range .selectContainer.inline {
+    width: auto;
+    margin: 0;
+}
+
+.annual-date-range .labelContainer {
+    width: auto;
+    margin: 0 2px;
+}

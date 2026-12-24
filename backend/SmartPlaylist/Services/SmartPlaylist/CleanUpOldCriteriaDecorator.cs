@@ -72,6 +72,7 @@ namespace SmartPlaylist.Services.SmartPlaylist
             {
                 "Parental Rating",
                 "Genre (Listed)",
+                "Library",
                 "Stream: Video Codec",
                 "Stream: Audio Codec",
                 "Stream: Audio Language",

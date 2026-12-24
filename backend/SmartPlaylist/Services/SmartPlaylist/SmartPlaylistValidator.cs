@@ -27,6 +27,7 @@ namespace SmartPlaylist.Services.SmartPlaylist
             if (!ValidateName(smartPlaylist)) errorProps.Add("SmartPlaylistName");
             if (!ValidateCriteriaValue(smartPlaylist)) errorProps.Add("RuleCriteriaValue");
             if (!ValidateMaxItemsLimit(smartPlaylist)) errorProps.Add("MaxItemsLimit");
+            if (!ValidateGroupOptions(smartPlaylist)) errorProps.Add("GroupOptions");
             if (!ValidateSourceNotSelf(smartPlaylist)) errorProps.Add("Source");
 
             if (errorProps.Any())
@@ -69,6 +70,29 @@ namespace SmartPlaylist.Services.SmartPlaylist
         {
             if (smartPlaylist.Limit == null) return true;
             return smartPlaylist.Limit.HasLimit && smartPlaylist.Limit.MaxItems >= 1 || !smartPlaylist.Limit.HasLimit;
+        }
+
+        private static bool ValidateGroupOptions(SmartPlaylistDto smartPlaylist)
+        {
+            if (smartPlaylist.GroupOptions == null) return true;
+            var groupBy = smartPlaylist.GroupOptions.GroupBy;
+            var parsed = global::SmartPlaylist.Domain.GroupByMode.None;
+            if (!string.IsNullOrWhiteSpace(groupBy))
+            {
+                if (!Enum.TryParse(groupBy, true, out parsed)
+                    || !Enum.IsDefined(typeof(global::SmartPlaylist.Domain.GroupByMode), parsed))
+                {
+                    return false;
+                }
+            }
+
+            if (parsed != global::SmartPlaylist.Domain.GroupByMode.None
+                && smartPlaylist.GroupOptions.MaxItemsPerGroup < 1)
+            {
+                return false;
+            }
+
+            return true;
         }
 
         private static bool ValidateSourceNotSelf(SmartPlaylistDto smartPlaylist)

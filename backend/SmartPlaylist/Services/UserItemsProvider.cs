@@ -36,7 +36,7 @@ namespace SmartPlaylist.Services
                 IsVirtualItem = false,
                 DtoOptions = new DtoOptions(true)
                 {
-                    EnableImages = false
+                    EnableImages = true
                 }
             };
         }

@@ -26,6 +26,7 @@ namespace SmartPlaylist.Domain.Operator
             x.Type == DateRangeValue.Default.Kind ||
             x.Type == DateValue.Default.Kind ||
             x.Type == LastPeriodValue.Default.Kind ||
+            x.Type == AnnualDateRangeValue.Default.Kind ||
             x.Type == EmptyValue.Default.Kind).ToArray();
 
         public static readonly Operator[] BoolValueOperators =

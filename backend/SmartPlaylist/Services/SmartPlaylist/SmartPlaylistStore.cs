@@ -360,11 +360,13 @@ namespace SmartPlaylist.Services.SmartPlaylist
                         if (persistedPL != null)
                         {
                             smartPlaylistDto.InternalId = persistedPL.InternalId;
+                            smartPlaylistDto.TemplateId = persistedPL.TemplateId ?? string.Empty;
                             stats.update++;
                         }
                         else
                         {
                             smartPlaylistDto.InternalId = -1;
+                            smartPlaylistDto.TemplateId = string.Empty;
                             stats.add++;
                         }
 

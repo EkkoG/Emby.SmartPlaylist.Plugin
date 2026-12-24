@@ -27,11 +27,13 @@ export const RuleEditor: React.FC<RuleProps> = props => {
                 values={criteriaNames}
                 value={criteria.name}
                 onChange={newVal => playlistContext.changeCriteriaDef(rule, newVal)}
+                style={{ minWidth: '150px' }}
             />
             <Select
                 values={operators.map(x => x.name)}
                 value={criteria.operator.name}
                 onChange={newVal => playlistContext.changeOperator(rule, newVal)}
+                style={{ minWidth: '155px' }}
             />
 
             <ValueInput

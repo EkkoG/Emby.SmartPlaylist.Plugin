@@ -27,6 +27,28 @@ public static class Getter
     private static ListValue[] _audioLanguages;
     private static ListValue[] _subtitleLanguages;
     private static ListValue[] _videoCodecs;
+    internal static Func<VirtualFolderInfo[]> VirtualFoldersProvider;
+
+    private static readonly ListValue[] _videoRanges = new[]
+    {
+        ListValue.Create("Dolby Vision"),
+        ListValue.Create("HDR"),
+        ListValue.Create("HDR10"),
+        ListValue.Create("HDR10+"),
+        ListValue.Create("HLG"),
+        ListValue.Create("SDR")
+    };
+
+    private static readonly ListValue[] _spatialAudioFormats = new[]
+    {
+        ListValue.Create("Dolby Atmos"),
+        ListValue.Create("DTS-HD HRA"),
+        ListValue.Create("DTS-HD MA"),
+        ListValue.Create("DTS:X"),
+        ListValue.Create("FLAC"),
+        ListValue.Create("PCM"),
+        ListValue.Create("TrueHD")
+    };
 
     private static readonly Dictionary<FavoriteLikedEnum, ListValue> _favLikedNon = new Dictionary<FavoriteLikedEnum, ListValue>
     {
@@ -272,4 +294,136 @@ public static class Getter
         lm => QueryLibraryStrings(lm, "GetVideoCodecs", new InternalItemsQuery())
             .Select(x => ListValue.Create(x))
             .ToArray());
+
+    public static ListValue[] VideoRanges => _videoRanges;
+
+    public static ListValue[] SpatialAudioFormats => _spatialAudioFormats;
+
+    public static ListValue[] Libraries => GetLibrariesForUser(null);
+
+    public static ListValue[] GetLibrariesForUser(User user)
+    {
+        try
+        {
+            var provider = VirtualFoldersProvider;
+            IEnumerable<VirtualFolderInfo> folders = provider != null
+                ? (IEnumerable<VirtualFolderInfo>)provider()
+                : Plugin.Instance?.LibraryManager?.GetVirtualFolders();
+            if (folders == null)
+            {
+                return new[] { ListValue.Create("") };
+            }
+
+            IEnumerable<VirtualFolderInfo> visible = folders.Where(x => x != null && !string.IsNullOrWhiteSpace(x.Name));
+            if (user != null && user.Policy != null && !user.Policy.IsAdministrator && !user.Policy.EnableAllFolders)
+            {
+                var enabled = new HashSet<string>(
+                    (user.Policy.EnabledFolders ?? Array.Empty<string>())
+                        .Where(x => !string.IsNullOrWhiteSpace(x))
+                        .Select(NormalizeFolderId),
+                    StringComparer.OrdinalIgnoreCase);
+
+                visible = visible.Where(vf =>
+                    (!string.IsNullOrWhiteSpace(vf.Guid) && enabled.Contains(NormalizeFolderId(vf.Guid)))
+                    || (!string.IsNullOrWhiteSpace(vf.ItemId) && enabled.Contains(NormalizeFolderId(vf.ItemId))));
+            }
+
+            var list = visible
+                .Select(x => x.Name)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+                .Select(x => ListValue.Create(x))
+                .ToArray();
+
+            return list.Length > 0 ? list : new[] { ListValue.Create("") };
+        }
+        catch (Exception ex)
+        {
+            Plugin.Instance?.Logger?.ErrorException("Error loading library list.", ex);
+            return new[] { ListValue.Create("") };
+        }
+    }
+
+    private static string NormalizeFolderId(string id)
+    {
+        return (id ?? string.Empty).Trim().Replace("-", string.Empty);
+    }
+
+    public static string[] GetItemLibraryNames(BaseItem item)
+    {
+        if (item == null)
+        {
+            return Array.Empty<string>();
+        }
+
+        var lm = Plugin.Instance?.LibraryManager;
+        if (lm == null)
+        {
+            return Array.Empty<string>();
+        }
+
+        try
+        {
+            var folders = lm.GetCollectionFolders(item);
+            if (folders != null && folders.Length > 0)
+            {
+                var names = folders
+                    .Select(f => f?.Name)
+                    .Where(n => !string.IsNullOrWhiteSpace(n))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                if (names.Length > 0)
+                {
+                    return names;
+                }
+            }
+        }
+        catch
+        {
+            // Fallback to virtual folder location matching below.
+        }
+
+        try
+        {
+            var itemPath = item.Path ?? item.ContainingFolderPath;
+            if (string.IsNullOrWhiteSpace(itemPath))
+            {
+                return Array.Empty<string>();
+            }
+
+            var normalizedItem = itemPath.Replace('\\', '/');
+            var virtualFolders = lm.GetVirtualFolders();
+            if (virtualFolders == null)
+            {
+                return Array.Empty<string>();
+            }
+
+            var matched = new List<string>();
+            foreach (var vf in virtualFolders)
+            {
+                if (vf == null || string.IsNullOrWhiteSpace(vf.Name) || vf.Locations == null)
+                {
+                    continue;
+                }
+
+                foreach (var loc in vf.Locations)
+                {
+                    if (string.IsNullOrWhiteSpace(loc)) continue;
+                    var normLoc = loc.Replace('\\', '/').TrimEnd('/') + "/";
+                    if (normalizedItem.StartsWith(normLoc, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(normalizedItem.TrimEnd('/'), normLoc.TrimEnd('/'), StringComparison.OrdinalIgnoreCase))
+                    {
+                        matched.Add(vf.Name);
+                        break;
+                    }
+                }
+            }
+
+            return matched.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+        catch
+        {
+            return Array.Empty<string>();
+        }
+    }
 }

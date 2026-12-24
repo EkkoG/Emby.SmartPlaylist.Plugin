@@ -5,21 +5,31 @@ import { ListItem } from '~/common/components/ListItem';
 import { Playlist } from '../types/playlist';
 import { showError } from '~/common/helpers/utils';
 
-type PlaylistListProps = {};
+type PlaylistListProps = {
+    onDistributeClick?(playlist: Playlist): void;
+};
 
-export const PlaylistList: React.FC<PlaylistListProps> = () => {
+export const PlaylistList: React.FC<PlaylistListProps> = props => {
     const appContext = React.useContext(AppContext);
 
-    const { getPlaylists, editPlaylist, updatePlaylist, confirmDeletePlaylist, viewPlaylist, executePlaylist, editSortJob, duplicatePlaylist } = appContext;
+    const { getPlaylists, editPlaylist, updatePlaylist, confirmDeletePlaylist, viewPlaylist, executePlaylist, editSortJob, duplicatePlaylist, isAdmin } = appContext;
+    const admin = isAdmin ? isAdmin() : false;
 
     return (
         <>
-            {getPlaylists().map(playlist => (
+            {getPlaylists().map(playlist => {
+                const canDistribute = admin
+                    && playlist.smartType === 'Playlist'
+                    && playlist.sourceType !== 'Smart Playlist (Execute)'
+                    && playlist.sourceType !== 'Playlist';
+                return (
                 <ListItem
                     key={playlist.id}
                     onDeleteClick={() => confirmDeletePlaylist(playlist)}
                     onEditClick={() => editPlaylist(playlist)}
                     onDuplicateClick={() => duplicatePlaylist(playlist)}
+                    onDistributeClick={() => props.onDistributeClick && props.onDistributeClick(playlist)}
+                    canDistribute={canDistribute}
                     onViewClick={() => viewPlaylist(playlist)}
                     onExecuteClick={() => executePlaylist(playlist)}
                     onSortJobClick={() => editSortJob(playlist)}
@@ -39,7 +49,8 @@ export const PlaylistList: React.FC<PlaylistListProps> = () => {
                     }}
                     playList={playlist}
                 />
-            ))}
+                );
+            })}
         </>
     );
 };

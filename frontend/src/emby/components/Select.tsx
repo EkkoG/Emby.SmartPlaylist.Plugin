@@ -14,8 +14,11 @@ export const Select: React.FC<EmbySelectProps> = props => {
     if (props.maxWidth) {
         wrapperClass += ' max-width';
     }
+    const containerStyle: React.CSSProperties | undefined = props.style?.minWidth
+        ? { minWidth: props.style.minWidth }
+        : undefined;
     return (
-        <div className={wrapperClass}>
+        <div className={wrapperClass} style={containerStyle}>
             <SelectBase is="emby-select" {...parseEmbyProps<EmbySelectProps>(props)} />
         </div>
     );

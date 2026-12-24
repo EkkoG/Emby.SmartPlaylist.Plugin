@@ -33,9 +33,9 @@ namespace SmartPlaylist.Services
 
         public IFolderRepository() { }
 
-        internal User GetUser(Guid userId)
+        internal virtual User GetUser(Guid userId)
         {
-            return _userManager.GetUserById(userId);
+            return _userManager?.GetUserById(userId);
         }
 
         public abstract UserFolder GetUserPlaylistOrCollectionFolder(Domain.SmartPlaylist smartPlaylist);

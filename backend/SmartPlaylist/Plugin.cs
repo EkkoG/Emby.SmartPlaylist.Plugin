@@ -8,6 +8,7 @@ using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Collections;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Controller.Playlists;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Drawing;
@@ -41,23 +42,28 @@ namespace SmartPlaylist
         public ISmartPlaylistStore SmartPlaylistStore { get; }
         public IUserManager UserManager { get; }
         public ILibraryManager LibraryManager { get; }
+        public IItemRepository ItemRepository { get; }
+        public IUserItemsProvider UserItemsProvider { get; }
         public ConcurrentDictionary<object, object> GlobalCache { get; } = new ConcurrentDictionary<object, object>();
         public Plugin(IApplicationPaths applicationPaths, IXmlSerializer xmlSerializer,
             IPlaylistManager playlistManager,
             ILibraryManager libraryManager,
             ILogger logger, IUserManager userManager, IJsonSerializer jsonSerializer,
-            IServerApplicationPaths serverApplicationPaths, ISessionManager sessionManager, ICollectionManager collectionManager)
+            IServerApplicationPaths serverApplicationPaths, ISessionManager sessionManager, ICollectionManager collectionManager,
+            IItemRepository itemRepository)
             : base(applicationPaths, xmlSerializer)
         {
             Logger = logger;
             _sessionManager = sessionManager;
             UserManager = userManager;
+            ItemRepository = itemRepository;
             Instance = this;
             var smartPlaylistFileSystem =
                 new EnsureBaseDirSmartPlaylistFileSystemDecorator(new SmartPlaylistFileSystem(serverApplicationPaths));
             var smartPlaylistStore = new SmartPlaylistStorePerfLoggerDecorator(new CacheableSmartPlaylistStore(
                 new CleanupOldCriteriaDecorator(new SmartPlaylistStore(jsonSerializer, smartPlaylistFileSystem))));
             var userItemsProvider = new UserItemsProviderPerfLoggerDecorator(new UserItemsProvider(libraryManager));
+            UserItemsProvider = userItemsProvider;
             var smartPlaylistProvider =
                 new SmartPlaylistProviderPerfLoggerDecorator(new SmartPlaylistProvider(smartPlaylistStore));
             var playlistItemsUpdater =
@@ -114,16 +120,16 @@ namespace SmartPlaylist
             {
                 new PluginPageInfo
                 {
-                    Name = "smartplaylist.2.6.1.0.html",
-                    EmbeddedResourcePath = GetType().Namespace + ".Configuration.smartplaylist.2.6.1.0.html",
+                    Name = "smartplaylist.2.7.0.0.html",
+                    EmbeddedResourcePath = GetType().Namespace + ".Configuration.smartplaylist.2.7.0.0.html",
                     EnableInMainMenu = true,
                     MenuIcon = "subscriptions",
                     IsMainConfigPage = true
                 },
                 new PluginPageInfo
                 {
-                    Name = "smartplaylist.2.6.1.0.js",
-                    EmbeddedResourcePath = GetType().Namespace + ".Configuration.smartplaylist.2.6.1.0.js"
+                    Name = "smartplaylist.2.7.0.0.js",
+                    EmbeddedResourcePath = GetType().Namespace + ".Configuration.smartplaylist.2.7.0.0.js"
                 }
             };
         }

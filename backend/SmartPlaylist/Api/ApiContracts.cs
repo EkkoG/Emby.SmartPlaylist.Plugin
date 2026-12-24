@@ -68,4 +68,14 @@ namespace SmartPlaylist.Api
     [Route("/smartplaylist/explain_rules", "POST", Summary = "Explain smart playlist rules as a hierarchy")]
     public class ExplainPlaylistRules : SmartPlaylistDto, IReturn<ResponseDto<HierarchyStringDto>>
     { }
+
+    [Authenticated]
+    [Route("/smartplaylist/preview", "POST", Summary = "Dry-run preview a smart playlist without saving or mutating Emby")]
+    public class PreviewSmartPlaylist : SmartPlaylistDto, IReturn<ResponseDto<SmartPlaylistPreviewDto>>
+    { }
+
+    [Authenticated]
+    [Route("/smartplaylist/distribute", "POST", Summary = "Distribute or sync a smart playlist template to target users (admin only)")]
+    public class DistributeSmartPlaylist : DistributePlaylistRequest, IReturn<ResponseDto<DistributePlaylistResultDto>>
+    { }
 }

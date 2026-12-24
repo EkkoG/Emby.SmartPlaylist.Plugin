@@ -2,7 +2,7 @@ import { AppData, AppPlaylist, HierarchyString, Upload } from '~/app/types/appDa
 import camelcaseKeys = require('camelcase-keys');
 import { parseDate } from '~/common/helpers/date';
 import { convertObjectPropValues } from '~/common/helpers/object';
-import { Playlist, PlaylistInfo, ServerResponse } from '~/app/types/playlist';
+import { Playlist, PlaylistInfo, PlaylistPreview, DistributeRequest, DistributeResult, ServerResponse } from '~/app/types/playlist';
 import { toBase64 } from '~/common/helpers/utils';
 
 type ApiClient = {
@@ -18,7 +18,7 @@ type ApiClient = {
     ajax<T = any>(request: any): Promise<T>;
 };
 
-export const version = "2.6.1.0";
+export const version = "2.7.0.0";
 
 declare global {
     // tslint:disable-next-line:interface-name
@@ -169,3 +169,43 @@ export const importFile = async (props: Upload): Promise<ServerResponse<string>>
         res(convertResponse<ServerResponse<string>>(response));
     });
 }
+
+export const previewPlaylist = async (playlist: AppPlaylist): Promise<ServerResponse<PlaylistPreview>> => {
+    let response = await window.ApiClient.ajax<ServerResponse<PlaylistPreview>>(
+        {
+            url: buildUrl(`smartplaylist/preview?v=${version}`),
+            type: 'POST',
+            headers: {
+                Accept: 'application/json',
+                'Content-Type': 'application/json',
+            },
+            data: JSON.stringify(playlist),
+            contentType: 'application/json',
+            dataType: 'json',
+        }
+    );
+
+    return new Promise<ServerResponse<PlaylistPreview>>(res => {
+        res(convertResponse<ServerResponse<PlaylistPreview>>(response));
+    });
+};
+
+export const distributePlaylist = async (request: DistributeRequest): Promise<ServerResponse<DistributeResult>> => {
+    let response = await window.ApiClient.ajax<ServerResponse<DistributeResult>>(
+        {
+            url: buildUrl(`smartplaylist/distribute?v=${version}`),
+            type: 'POST',
+            headers: {
+                Accept: 'application/json',
+                'Content-Type': 'application/json',
+            },
+            data: JSON.stringify(request),
+            contentType: 'application/json',
+            dataType: 'json',
+        }
+    );
+
+    return new Promise<ServerResponse<DistributeResult>>(res => {
+        res(convertResponse<ServerResponse<DistributeResult>>(response));
+    });
+};

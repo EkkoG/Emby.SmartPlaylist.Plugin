@@ -7,5 +7,13 @@ export const Input: React.FC<InputProps> = props => {
     const initial = props.value === undefined || props.value === null ? '' : props.value.toString();
     const inputValueProps = useInput(initial);
     const inputType = props.type || 'text';
-    return <input type={inputType} {...props} {...inputValueProps} />;
+    const handleChange: React.ChangeEventHandler<HTMLInputElement> = e => {
+        if (inputValueProps.onChange) {
+            inputValueProps.onChange(e);
+        }
+        if (props.onChange) {
+            props.onChange(e);
+        }
+    };
+    return <input type={inputType} {...props} value={inputValueProps.value} onChange={handleChange} />;
 };

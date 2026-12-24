@@ -1,4 +1,5 @@
 pack
+dist/
 node_modules/
 *.lock
 !frontend/yarn.lock

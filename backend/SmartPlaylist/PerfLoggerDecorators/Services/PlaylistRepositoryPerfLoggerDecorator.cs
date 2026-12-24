@@ -19,6 +19,11 @@ namespace SmartPlaylist.PerfLoggerDecorators.Services
             _decorated = decorated;
         }
 
+        internal override User GetUser(Guid userId)
+        {
+            return _decorated.GetUser(userId);
+        }
+
 
         public override UserFolder FindCollection(Domain.SmartPlaylist smartPlaylist)
         {

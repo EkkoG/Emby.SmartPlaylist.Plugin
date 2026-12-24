@@ -11,6 +11,7 @@ import { showError, showInfo } from '~/common/helpers/utils';
 
 export type AppActions = {
     addNewPlaylist(): void;
+    addPlaylistFromTemplate(playlist: Playlist): void;
     editPlaylist(plalist: Playlist): void;
     duplicatePlaylist(plalist: Playlist): void;
     editSortJob(plalist: Playlist): void;
@@ -46,6 +47,12 @@ export const createAppActions = (
             dispatcher({
                 type: 'app:addNewPlaylist',
                 playlist: createPlaylist(),
+            });
+        },
+        addPlaylistFromTemplate: (playlist: Playlist) => {
+            dispatcher({
+                type: 'app:addNewPlaylist',
+                playlist: playlist,
             });
         },
         editPlaylist: (playlist: Playlist) => {

@@ -20,9 +20,11 @@
 
 - **同时支持播放列表与合集**：可输出为 Emby 播放列表（`Playlist`）或合集（`Collection`），覆盖电影、剧集单集、音乐、MV 和家庭视频。
 - **剧集合集自动归并（`CollectionMode`）**：当合集规则命中剧集单集时，可选择按单集（`Item`）、按季（`Season`）或按整部剧集（`Series`）自动向上归并，不产生重复条目。
-- **多层嵌套规则树（`All` / `Any`）**：支持任意层级嵌套“满足全部”与“满足任一”条件组，内置 50 余项字段，涵盖基础元数据、个人观看状态、向上继承的 **Tree Crawl** 字段以及音视频/字幕流信息。
+- **多层嵌套规则树（`All` / `Any`）与内置模板**：支持任意层级嵌套“满足全部”与“满足任一”条件组，内置 60 余项字段，涵盖基础元数据、所属媒体库、每年固定时段（`Current Date`）、个人观看状态、向上继承的 **Tree Crawl** 字段以及画质/全景声/字幕/片头核查字段；同时提供 7 套开箱即用的起步模板。
+- **追剧下一集与分组数量上限**：支持每部剧集只保留下一集未看单集（可选跳过第 0 季特别篇），也支持按剧集、专辑、歌手、导演、类型或制片厂限制每组最多保留条数（先排序再限组，再截断总上限）。
+- **保存前实时预览与管理员多用户分发**：编辑规则时可直接在线试跑预览匹配总数、逐条规则命中数与前 50 条样片，不写入 Emby；管理员可将播放列表模板一键分发并同步给指定用户，自动重绑个人观看状态条件。
 - **多种数据源与链式组合**：可扫描全库（`Media Items`）、在已有播放列表或合集内二次筛选，或通过 `Smart Playlist (Execute)` 先执行另一条智能规则再继续过滤（自带循环引用检测）。
-- **8 种更新模式**：支持 `Live` 实时同步、`Manual` 手动执行、`Daily` / `Weekly` / `Monthly` 定时增量更新，以及 `ShuffleDaily` / `ShuffleWeekly` / `ShuffleMonthly` 定时重建洗牌（洗牌模式可选开 `MonitorMode`，在两次洗牌间隙继续实时监听新增/变更）。
+- **8 种更新模式**：支持 `Live` 实时同步（同样支持手动立即执行）、`Manual` 手动执行、`Daily` / `Weekly` / `Monthly` 定时增量更新，以及 `ShuffleDaily` / `ShuffleWeekly` / `ShuffleMonthly` 定时重建洗牌（洗牌模式可选开 `MonitorMode`，在两次洗牌间隙继续实时监听新增/变更）。
 - **数量上限与多级排序**：可按 24 种排序方式截断上限（`Limit`）、对新增条目排序，或为播放列表配置定时多级排序任务（`OrderBy` + `ThenBy`）。*（Emby 合集本身不支持自定义排序。）*
 - **多用户隔离与安全防护**：全部 HTTP 接口均要求登录认证（`[Authenticated]`），严格校验归属用户与合集权限、隔离用户维度数据，防 Zip Slip / Zip Bomb、路径穿越与备注 XSS。
 - **实用管理能力**：支持 `.zip` 批量导入/导出备份、一键复制规则、生成可读规则结构树（`Explain Rules`）、添加备注以及下载单条规则的执行日志。
@@ -33,10 +35,10 @@
 
 | Emby Server 版本 | 状态 | 说明 |
 |---|---|---|
-| 4.8.x | 已验证 | 通过单元测试与 29 项全库精确比对 E2E 测试 |
-| 4.9.x | 已验证 | 适配 AMD `BaseView` 配置页生命周期 + 29 项 E2E 测试 |
-| 4.10.x | 已验证 | 通过单元测试与 29 项 E2E 测试 |
-| 4.11 beta | 已验证 | 通过单元测试与 29 项 E2E 测试 |
+| 4.8.x | 已验证 | 268 项单元测试 + 35 项全库精确比对 E2E 测试 |
+| 4.9.x | 已验证 | 适配 AMD `BaseView` 配置页生命周期 + 35 项 E2E 测试 |
+| 4.10.x | 已验证 | 268 项单元测试 + 35 项全库精确比对 E2E 测试 |
+| 4.11 beta | 已验证 | 268 项单元测试 + 35 项 E2E 测试 + 真机浏览器页面验收 |
 
 ---
 
@@ -99,14 +101,14 @@
 
 | 分类 | 支持字段 |
 |---|---|
-| **基础元数据** | `Media Type`、`Name`、`Movie Name`、`Overview`、`Path/Filename`、`Year`、`Release date`、`Date Added`、`Date Modified`、`Runtime(minutes)`、`Country`、`Parental Rating`、`Metadata: <Provider> Id` |
+| **基础元数据** | `Media Type`、`Library`、`Name`、`Movie Name`、`Overview`、`Path/Filename`、`Year`、`Release date`、`Date Added`、`Date Modified`、`Current Date`、`Runtime(minutes)`、`Country`、`Parental Rating`、`Metadata: <Provider> Id` |
 | **评分** | `Rating (Community)`、`Rating (Critic)`、`Rating (Custom)` |
 | **分类与向上继承** | `Genre`、`Genre (Listed)`、`Genre (Tree Crawl)`、`Tag`、`Tag (Tree Crawl)`、`Studio`、`Studio (Tree Crawl)` |
 | **演职员** | `Actor\GuestStar`、`Director`、`People` |
 | **剧集** | `Series`、`Season`、`Episode`、`Episode Name` |
 | **音乐** | `Album`、`Artist`、`Album Artist`、`Album Favorite`、`Track Number`、`Disk Number` |
 | **个人观看状态** | `Played`、`Play Count`、`Last Played`、`Favorite`、`Favorite (Tree Crawl)` |
-| **音视频流与画质** | `Resolution Height`、`Resolution Width`、`Bitrate (kbps)`、`Stream: Video Codec`、`Stream: Video Display Title`、`Stream: Audio Codec`、`Stream: Audio Language`、`Stream: Audio Display Title`、`Stream: Subtitle Language` |
+| **音视频流与核查** | `Resolution Height`、`Resolution Width`、`Bitrate (kbps)`、`Stream: Video Codec`、`Stream: Video Range`、`Stream: Video Display Title`、`Stream: Audio Codec`、`Stream: Audio Channels`、`Stream: Spatial Audio`、`Stream: Audio Language`、`Stream: Audio Display Title`、`Stream: Subtitle Language`、`Has Subtitles`、`Has Primary Image`、`Has Intro Marker` |
 
 > 带 **Tree Crawl** 的字段（`Genre` / `Tag` / `Studio` / `Favorite`）会从当前条目（例如单集）逐级向上读取所属季和整部剧集的对应属性，方便按剧集级别的标签、类型或收藏来筛选。
 
@@ -116,7 +118,7 @@
 |---|---|
 | **文本** | `is`、`is not`、`contains`、`does not contain`、`starts with`、`ends with`、`regular expression (match)`、`regular expression (no match)`、`is empty` |
 | **数值** | `is`、`is not`、`is greater than`、`is less than`、`is in the range`、`is empty` |
-| **日期** | `is`、`is not`、`is after`、`is before`、`is in the range`、`is in the last`、`is not in the last`、`is empty`（按自然日边界计算，支持 `days` / `weeks` / `months`） |
+| **日期** | `is`、`is not`、`is after`、`is before`、`is in the range`、`is in the last`、`is not in the last`、`is in annual period`、`is not in annual period`、`is empty`（按自然日边界计算，年度周期支持跨年与闰日） |
 | **布尔值** | `is true`、`is false`、`is empty` |
 | **列表 / 分级** | `is`、`is not`、`is greater than`、`is less than`、`is in the range`、`is empty` |
 

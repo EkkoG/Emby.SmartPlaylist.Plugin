@@ -1,6 +1,6 @@
 import { TreeViewData } from '~/common/components/TreeView/types/tree';
 import { RuleOrRuleGroup } from '~/app/types/rule';
-import { LimitOrderByValues, CollectionModes, SmartTypes, UpdateTypes, SourceTypes } from '~/app/app.const';
+import { LimitOrderByValues, CollectionModes, SmartTypes, UpdateTypes, SourceTypes, GroupByModes } from '~/app/app.const';
 import { Source } from './appData';
 
 export type PlaylistRulesTree<T> = {
@@ -10,6 +10,7 @@ export type PlaylistRulesTree<T> = {
 export type PlaylistBasicData = {
     id: string;
     name: string;
+    userId?: string;
     limit: PlaylistLimit;
     updateType: UpdateType;
     smartType: SmartType;
@@ -23,7 +24,69 @@ export type PlaylistBasicData = {
     sortJob: SortJob | undefined,
     monitorMode: boolean | undefined,
     uiSections: UISections | undefined,
-    notes: string | undefined
+    notes: string | undefined,
+    groupOptions?: PlaylistGroupOptions,
+    templateId?: string
+};
+
+export type GroupByMode = typeof GroupByModes[number];
+
+export type PlaylistGroupOptions = {
+    nextUpPerSeries: boolean;
+    skipSpecialsInNextUp: boolean;
+    groupBy: GroupByMode;
+    maxItemsPerGroup: number;
+};
+
+export type PreviewItem = {
+    id: string;
+    internalId: number;
+    name: string;
+    type: string;
+    seriesName?: string;
+    seasonNumber?: number;
+    episodeNumber?: number;
+    year?: number;
+    communityRating?: number;
+    runtimeMinutes?: number;
+};
+
+export type RuleMatchBreakdown = {
+    ruleLabel: string;
+    matchedCount: number;
+    totalEvaluated: number;
+};
+
+export type PlaylistPreview = {
+    totalCandidates: number;
+    matchedBeforeGrouping: number;
+    finalCount: number;
+    durationMs: number;
+    items: PreviewItem[];
+    ruleBreakdown: RuleMatchBreakdown[];
+};
+
+export type DistributeRequest = {
+    sourcePlaylistId: string;
+    targetUserIds: string[];
+    nameTemplate: string;
+    executeImmediately: boolean;
+};
+
+export type DistributeTargetResult = {
+    userId: string;
+    userName: string;
+    playlistId?: string;
+    playlistName?: string;
+    action: string;
+    message: string;
+};
+
+export type DistributeResult = {
+    createdCount: number;
+    updatedCount: number;
+    skippedCount: number;
+    targets: DistributeTargetResult[];
 };
 
 export type PlaylistLimit = {

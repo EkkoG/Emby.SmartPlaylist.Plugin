@@ -1,4 +1,5 @@
 import {
+    AnnualDateRangeValue,
     DateRangeValue,
     DateValue,
     EmptyValue,
@@ -9,7 +10,7 @@ import {
     RuleCriteriaDefinitionType,
     StringValue,
 } from '~/app/types/rule';
-import { LimitOrderBy, PlaylistLimit, SmartType, UpdateType, CollectionMode as CollectionMode, NewItemOrder, SortJob, UISections } from '~/app/types/playlist';
+import { LimitOrderBy, PlaylistLimit, PlaylistGroupOptions, SmartType, UpdateType, CollectionMode as CollectionMode, NewItemOrder, SortJob, UISections } from '~/app/types/playlist';
 
 export const RuleMatchTypes = ['All', 'Any'] as const;
 export const PeriodValues = ['days', 'weeks', 'months'] as const;
@@ -43,6 +44,16 @@ export const SourceTypes = [
     'Smart Playlist (Execute)'
 ] as const;
 
+export const GroupByModes = [
+    'None',
+    'Series',
+    'Album',
+    'Artist',
+    'Director',
+    'Genre',
+    'Studio'
+] as const;
+
 export const LimitOrderByValues = ['Random', 'Name'] as const;
 
 export const defaultString: StringValue = {
@@ -65,6 +76,14 @@ export const defaultDateRange: DateRangeValue = {
     kind: 'dateRange',
     from: new Date(),
     to: new Date(),
+};
+
+export const defaultAnnualDateRange: AnnualDateRangeValue = {
+    kind: 'annualDateRange',
+    fromMonth: 12,
+    fromDay: 1,
+    toMonth: 12,
+    toDay: 31,
 };
 
 export const defaultEmpty: EmptyValue = {
@@ -116,6 +135,16 @@ export const dateCriteriaDefinitionType: RuleCriteriaDefinitionType = {
             defaultValue: defaultDateRange,
         },
         {
+            name: 'is in annual period',
+            type: 'annualDateRange',
+            defaultValue: defaultAnnualDateRange,
+        },
+        {
+            name: 'is not in annual period',
+            type: 'annualDateRange',
+            defaultValue: defaultAnnualDateRange,
+        },
+        {
             name: "is empty",
             type: 'empty',
             defaultValue: defaultEmpty
@@ -160,4 +189,11 @@ export const defaultUISections: UISections = {
     sort: true,
     rules: true,
     notes: false
+}
+
+export const defaultGroupOptions: PlaylistGroupOptions = {
+    nextUpPerSeries: false,
+    skipSpecialsInNextUp: true,
+    groupBy: 'None',
+    maxItemsPerGroup: 1
 }

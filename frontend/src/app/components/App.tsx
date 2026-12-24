@@ -18,6 +18,9 @@ import { Menu } from './Menu';
 import { Export } from './Export';
 import { Inline } from '~/common/components/Inline';
 import { Import } from './Import';
+import { TemplatesModal } from './TemplatesModal';
+import { DistributeModal } from './DistributeModal';
+import { Playlist } from '~/app/types/playlist';
 import { ToastContainer } from 'react-toastify';
 
 export type AppProps = {
@@ -28,7 +31,8 @@ export type AppProps = {
 enum UIFlags {
     None,
     Export,
-    Import
+    Import,
+    Templates
 }
 
 utils_configure();
@@ -47,6 +51,7 @@ export const App: React.FC<AppProps> = props => {
 
     const {
         addNewPlaylist,
+        addPlaylistFromTemplate,
         discardPlaylist,
         savePlaylist,
         saveSortJob,
@@ -56,6 +61,8 @@ export const App: React.FC<AppProps> = props => {
         getConfirmation,
         isLoaded,
         getSortJobPlaylist,
+        getRulesCriteriaDefinitions,
+        getUsers,
         reset
     } = appContext;
 
@@ -80,6 +87,7 @@ export const App: React.FC<AppProps> = props => {
     const sortJobPlaylist = getSortJobPlaylist();
 
     const [uiFlag, setUIFlag] = React.useState(UIFlags.None);
+    const [distributeTarget, setDistributeTarget] = React.useState<Playlist | null>(null);
 
     const doUIFlagResponse = (func, error: string) => {
         try {
@@ -99,6 +107,7 @@ export const App: React.FC<AppProps> = props => {
                         open={appContext.getPlaylists().length === 0}
                         menuItems={[
                             { label: 'Add Smart Playlist', icon: 'add', onClick: () => addNewPlaylist() },
+                            { label: 'Add from Template', icon: 'auto_awesome', onClick: () => setUIFlag(UIFlags.Templates) },
                             { label: 'Export Playlists', icon: 'arrow_circle_down', onClick: () => setUIFlag(UIFlags.Export) },
                             { label: 'Import Playlists', icon: 'arrow_circle_up', onClick: () => setUIFlag(UIFlags.Import) }
                         ]}
@@ -127,7 +136,7 @@ export const App: React.FC<AppProps> = props => {
                 )}
 
                 <div className="verticalSection verticalSection-extrabottompadding app-container">
-                    <PlaylistList />
+                    <PlaylistList onDistributeClick={pl => setDistributeTarget(pl)} />
                 </div>
 
                 {editedPlaylist && (
@@ -224,6 +233,26 @@ export const App: React.FC<AppProps> = props => {
                                 throw Error(response.error);
 
                         }, 'Error importing')}
+                    />
+                )}
+
+                {uiFlag === UIFlags.Templates && (
+                    <TemplatesModal
+                        criteriaDefinitions={getRulesCriteriaDefinitions()}
+                        isAdmin={appContext.isAdmin()}
+                        onClose={() => setUIFlag(UIFlags.None)}
+                        onSelect={playlist => {
+                            setUIFlag(UIFlags.None);
+                            addPlaylistFromTemplate(playlist);
+                        }}
+                    />
+                )}
+
+                {distributeTarget && (
+                    <DistributeModal
+                        playlist={distributeTarget}
+                        users={getUsers()}
+                        onClose={() => setDistributeTarget(null)}
                     />
                 )}
             </AppContext.Provider>

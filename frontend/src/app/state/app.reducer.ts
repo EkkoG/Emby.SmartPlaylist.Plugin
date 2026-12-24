@@ -5,7 +5,7 @@ import { PlaylistAction, playlistReducer } from '~/app/state/playlist/playlist.r
 import { normalizeArray } from '~/common/helpers/array';
 import { createTreeViewData } from '~/common/components/TreeView/types/tree.factory';
 import { AppData, Source, User } from '~/app/types/appData';
-import { defaultPlaylistLimit, defaultUISections } from '~/app/app.const';
+import { defaultPlaylistLimit, defaultUISections, defaultGroupOptions } from '~/app/app.const';
 import { ConfirmationProps } from '~/emby/components/Confirmation';
 import { getAppPlaylistForPlaylist } from './app.selectors';
 import { TreeNodeData } from '~/common/components/TreeView/types/tree';
@@ -29,7 +29,8 @@ export type AppState = {
     confirmation?: ConfirmationProps,
     sources: Source[],
     sortJobPlaylist?: Playlist,
-    users: User[]
+    users: User[],
+    isAdmin: boolean
 
 };
 
@@ -46,7 +47,8 @@ export const initAppState: AppState = {
     viewPlaylist: undefined,
     sources: [],
     users: [],
-    sortJobPlaylist: undefined
+    sortJobPlaylist: undefined,
+    isAdmin: false
 };
 
 export type AppAction =
@@ -67,12 +69,14 @@ export const appReducer: React.Reducer<AppState, AppAction | PlaylistAction> = (
         case 'app:loadSettings': {
             const playlists = action.settings.playlists.map(x => ({
                 limit: defaultPlaylistLimit,
+                groupOptions: { ...defaultGroupOptions },
                 ...x,
                 rulesTree: createTreeViewData(x.rulesTree),
             }));
 
             return {
                 ...action.settings,
+                isAdmin: Boolean(action.settings.isAdmin),
                 loadedPlaylist: true,
                 playlists: {
                     byId: normalizeArray(playlists, 'id'),
